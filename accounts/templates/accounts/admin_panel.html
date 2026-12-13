@@ -1,0 +1,563 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Management Panel | MITS Gwalior</title>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'accounts/teacher-style.css' %}">
+    <style>
+        body { background: #f4f7f6; color: #2c3e50; }
+        .admin-wrap { max-width: 1360px; margin: 24px auto; padding: 0 20px 50px; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+        .top-bar h2 { color: #0f4c75; font-size: 1.5rem; }
+        .top-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+        .btn-pill { display: inline-block; padding: 10px 18px; border-radius: 30px; text-decoration: none; font-weight: 600; font-size: 0.85rem; border: none; cursor: pointer; color: #fff; background: #0f4c75; }
+        .btn-pill.blue { background: #3282b8; }
+        .btn-pill.green { background: #27ae60; }
+        .btn-pill.red { background: #e74c3c; }
+        .btn-pill:hover { opacity: 0.92; }
+        .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; border-bottom: 2px solid #dce6ef; padding-bottom: 10px; }
+        .tab-link { padding: 9px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 0.9rem; color: #0f4c75; background: #e6eff6; }
+        .tab-link.active { background: #0f4c75; color: #fff; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 24px; }
+        .stat-card { background: #fff; border-radius: 12px; padding: 18px; box-shadow: 0 4px 14px rgba(0,0,0,0.06); border-left: 4px solid #3282b8; }
+        .stat-card .num { font-size: 1.8rem; font-weight: 700; color: #0f4c75; }
+        .stat-card .lbl { font-size: 0.82rem; color: #607d8b; font-weight: 500; }
+        .panel-card { background: #fff; border-radius: 14px; padding: 22px; box-shadow: 0 6px 20px rgba(0,0,0,0.06); margin-bottom: 24px; }
+        .panel-card h3 { color: #0f4c75; margin-bottom: 14px; font-size: 1.15rem; }
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; align-items: end; }
+        .field label { display: block; font-size: 0.8rem; font-weight: 600; color: #455a64; margin-bottom: 5px; }
+        .field input, .field select, .field textarea { width: 100%; padding: 9px 11px; border: 1px solid #cfd8dc; border-radius: 8px; font-size: 0.88rem; background: #fff; }
+        .alert-msg { padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 0.9rem; font-weight: 500; }
+        .alert-msg.success { background: #e8f5e9; color: #1b5e20; border-left: 4px solid #2e7d32; }
+        .alert-msg.error { background: #ffebee; color: #b71c1c; border-left: 4px solid #c62828; }
+        .mini-btn { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #fff; }
+        .mini-edit { background: #3282b8; }
+        .mini-del { background: #e74c3c; }
+        .badge-ok { background: #e8f5e9; color: #1b5e20; padding: 4px 10px; border-radius: 14px; font-weight: 600; font-size: 0.8rem; }
+        .badge-err { background: #ffebee; color: #b71c1c; padding: 4px 10px; border-radius: 14px; font-weight: 600; font-size: 0.8rem; }
+        .filter-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+        .filter-row select { padding: 8px 12px; border: 1px solid #cfd8dc; border-radius: 8px; }
+        .scroll-table { max-height: 520px; overflow: auto; }
+        .modern-table th, .modern-table td { padding: 10px 12px; font-size: 0.83rem; }
+        .section-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    </style>
+</head>
+<body>
+    <header class="logo-box">
+        <div class="logo">
+            <img src="{% static 'accounts/mits.png' %}" alt="MITS Logo">
+        </div>
+        <div class="name">
+            <h1 class="name1">MADHAV INSTITUTE OF TECHNOLOGY & SCIENCE</h1>
+            <h2 class="name2">GWALIOR (M.P.), INDIA — Coordinator Admin Panel</h2>
+        </div>
+    </header>
+
+    <div class="admin-wrap">
+        <div class="top-bar">
+            <h2>Smart Timetable Admin & OR-Tools Control Center</h2>
+            <div class="top-actions">
+                <form method="post" action="{% url 'admin_panel' %}" style="display:inline; padding:0;">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="generate_all">
+                    <button type="submit" class="btn-pill green">Generate Timetable</button>
+                </form>
+                <a href="{% url 'program_select' %}" class="btn-pill blue">Select Section</a>
+                <a href="{% url 'teacher_logout' %}" class="btn-pill red">Logout ({{ request.user.username }})</a>
+            </div>
+        </div>
+
+        {% if messages %}
+            {% for message in messages %}
+                <div class="alert-msg {% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</div>
+            {% endfor %}
+        {% endif %}
+
+        <div class="tabs">
+            <a href="?tab=overview" class="tab-link {% if tab == 'overview' %}active{% endif %}">Overview & Settings</a>
+            <a href="?tab=teachers" class="tab-link {% if tab == 'teachers' %}active{% endif %}">Faculty ({{ stats.teachers }})</a>
+            <a href="?tab=rooms" class="tab-link {% if tab == 'rooms' %}active{% endif %}">Rooms & Labs ({{ stats.rooms }})</a>
+            <a href="?tab=subjects" class="tab-link {% if tab == 'subjects' %}active{% endif %}">Subjects ({{ stats.subjects }})</a>
+            <a href="?tab=assignments" class="tab-link {% if tab == 'assignments' %}active{% endif %}">Faculty-Subject Mappings ({{ stats.assignments }})</a>
+            <a href="?tab=audit" class="tab-link {% if tab == 'audit' %}active{% endif %}">Clash Auditor & Workload</a>
+        </div>
+
+        {% if tab == 'overview' %}
+        <div class="stats-grid">
+            <div class="stat-card"><div class="num">{{ stats.teachers }}</div><div class="lbl">Faculty Members</div></div>
+            <div class="stat-card"><div class="num">{{ stats.rooms }}</div><div class="lbl">Classrooms & Labs</div></div>
+            <div class="stat-card"><div class="num">{{ stats.subjects }}</div><div class="lbl">Subjects (CSE + CSD)</div></div>
+            <div class="stat-card"><div class="num">{{ stats.batches }}</div><div class="lbl">Active Student Batches</div></div>
+            <div class="stat-card"><div class="num">{{ stats.slots }}</div><div class="lbl">Scheduled Slot Hours</div></div>
+            <div class="stat-card">
+                <div class="num">{% if audit.is_valid %}0{% else %}{{ audit.total_clashes }}{% endif %}</div>
+                <div class="lbl">Global Clashes ({% if audit.is_valid %}Verified{% else %}Attention{% endif %})</div>
+            </div>
+        </div>
+
+        <div class="panel-card">
+            <h3>Academic Session & Constraint Settings</h3>
+            <form method="post" style="padding:0;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="save_settings">
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Academic Session</label>
+                        <input type="text" name="session_name" value="{{ settings_obj.session_name }}" required>
+                    </div>
+                    <div class="field">
+                        <label>Max Labs Per Day (Per Section)</label>
+                        <input type="number" name="max_labs_per_day" min="1" max="3" value="{{ settings_obj.max_labs_per_day }}" required>
+                    </div>
+                    <div class="field">
+                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                            <input type="checkbox" name="include_saturday" style="width:auto;" {% if settings_obj.include_saturday %}checked{% endif %}>
+                            Include Saturday (Mon–Sat Schedule)
+                        </label>
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill">Save Settings</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card">
+            <h3>Published Section Timetables</h3>
+            <div class="section-chips">
+                {% for item in generated_sections %}
+                    <form method="post" style="display:inline; padding:0;">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="view_section">
+                        <input type="hidden" name="branch" value="{{ item.requirement__branch }}">
+                        <input type="hidden" name="semester" value="{{ item.requirement__semester }}">
+                        <input type="hidden" name="section" value="{{ item.requirement__section }}">
+                        <button type="submit" class="btn-pill blue">
+                            {{ item.requirement__branch }}-{{ item.requirement__semester }}{{ item.requirement__section }}
+                        </button>
+                    </form>
+                {% empty %}
+                    <p>No timetables generated yet. Assign faculty mappings and click <strong>Generate Timetable</strong> above.</p>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if tab == 'teachers' %}
+        <div class="panel-card">
+            <h3 id="teacherFormTitle">Add / Edit Faculty Member</h3>
+            <form method="post" action="{% url 'admin_teacher_save' %}" style="padding:0;">
+                {% csrf_token %}
+                <input type="hidden" name="teacher_id" id="t_id">
+                <div class="form-grid">
+                    <div class="field"><label>Full Name</label><input type="text" name="name" id="t_name" required></div>
+                    <div class="field"><label>Designation</label><input type="text" name="designation" id="t_desig" placeholder="Assistant Professor"></div>
+                    <div class="field">
+                        <label>Department</label>
+                        <select name="department" id="t_dept">
+                            <option value="CSE">CSE</option>
+                            <option value="CSD">CSD</option>
+                        </select>
+                    </div>
+                    <div class="field"><label>Phone</label><input type="text" name="phone" id="t_phone"></div>
+                    <div class="field"><label>Email</label><input type="email" name="email" id="t_email"></div>
+                    <div class="field"><label>Max Hrs / Day (Soft)</label><input type="number" name="max_hours_per_day" id="t_maxhrs" min="1" max="7" value="5"></div>
+                    <div class="field" style="grid-column: span 2;">
+                        <label>Unavailable Slots (optional, one per line: Day|Slot, e.g. Monday|10:00 AM – 11:00 AM)</label>
+                        <textarea name="unavailable_slots" id="t_unavail" rows="2" placeholder="Monday|10:00 AM – 11:00 AM"></textarea>
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill green">Save Faculty</button>
+                        <button type="button" class="btn-pill" onclick="resetTeacherForm()">Clear</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card table-responsive scroll-table">
+            <table class="modern-table">
+                <thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Max/Day</th><th>Actions</th></tr></thead>
+                <tbody>
+                    {% for t in teachers %}
+                    <tr>
+                        <td><strong>{{ t.name }}</strong></td>
+                        <td>{{ t.department|default:"-" }}</td>
+                        <td>{{ t.designation|default:"-" }}</td>
+                        <td>{{ t.phone|default:"-" }}</td>
+                        <td>{{ t.max_hours_per_day }}</td>
+                        <td>
+                            <button type="button" class="mini-btn mini-edit"
+                                onclick="editTeacher('{{ t.id }}', '{{ t.name|escapejs }}', '{{ t.designation|default:''|escapejs }}', '{{ t.department|default:'CSE'|escapejs }}', '{{ t.phone|default:''|escapejs }}', '{{ t.email|default:''|escapejs }}', '{{ t.max_hours_per_day }}', '{{ t.unavailable_slots|join:'\n'|escapejs }}')">Edit</button>
+                            <form method="post" action="{% url 'admin_teacher_delete' t.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete faculty {{ t.name|escapejs }}?');">
+                                {% csrf_token %}
+                                <button type="submit" class="mini-btn mini-del">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if tab == 'rooms' %}
+        <div class="panel-card">
+            <h3>Add / Edit Classroom or Laboratory</h3>
+            <form method="post" action="{% url 'admin_room_save' %}" style="padding:0;">
+                {% csrf_token %}
+                <input type="hidden" name="room_id" id="r_id">
+                <div class="form-grid">
+                    <div class="field"><label>Room / Lab Name</label><input type="text" name="room_name" id="r_name" required></div>
+                    <div class="field">
+                        <label>Room Type</label>
+                        <select name="room_type" id="r_type">
+                            <option value="THEORY">Lecture Classroom (THEORY)</option>
+                            <option value="LAB">Laboratory (LAB)</option>
+                        </select>
+                    </div>
+                    <div class="field"><label>Capacity</label><input type="number" name="capacity" id="r_cap" min="10" max="200" value="60"></div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill green">Save Room</button>
+                        <button type="button" class="btn-pill" onclick="document.getElementById('r_id').value='';document.getElementById('r_name').value='';">Clear</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card table-responsive">
+            <table class="modern-table">
+                <thead><tr><th>Room Name</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
+                <tbody>
+                    {% for r in rooms %}
+                    <tr>
+                        <td><strong>{{ r.room_name }}</strong></td>
+                        <td>{{ r.room_type }}</td>
+                        <td>{{ r.capacity }}</td>
+                        <td>
+                            <button type="button" class="mini-btn mini-edit" onclick="editRoom('{{ r.id }}', '{{ r.room_name|escapejs }}', '{{ r.room_type }}', '{{ r.capacity }}')">Edit</button>
+                            <form method="post" action="{% url 'admin_room_delete' r.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete room {{ r.room_name|escapejs }}?');">
+                                {% csrf_token %}
+                                <button type="submit" class="mini-btn mini-del">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if tab == 'subjects' %}
+        <div class="panel-card">
+            <h3>Add / Edit Subject (Odd & Even Semesters 1–8)</h3>
+            <form method="post" action="{% url 'admin_subject_save' %}" style="padding:0;">
+                {% csrf_token %}
+                <input type="hidden" name="subject_id" id="s_id">
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Department</label>
+                        <select name="branch_id" id="s_branch" required>
+                            {% for b in branches %}
+                                <option value="{{ b.id }}">{{ b.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Semester</label>
+                        <select name="semester_id" id="s_sem">
+                            {% for sem in all_semesters %}
+                                <option value="{{ sem }}">Semester {{ sem }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field"><label>Subject Code</label><input type="text" name="code" id="s_code" required></div>
+                    <div class="field"><label>Short Code</label><input type="text" name="short_code" id="s_short"></div>
+                    <div class="field"><label>Subject Name</label><input type="text" name="name" id="s_name" required></div>
+                    <div class="field">
+                        <label>Type</label>
+                        <select name="type" id="s_type">
+                            <option value="THEORY">THEORY</option>
+                            <option value="LAB">LAB</option>
+                            <option value="PROJECT_WORKSHOP">PROJECT_WORKSHOP</option>
+                        </select>
+                    </div>
+                    <div class="field"><label>Weekly Hours</label><input type="number" name="weekly_lectures" id="s_hrs" min="1" max="8" value="3"></div>
+                    <div class="field">
+                        <label>Preferred Room (Optional)</label>
+                        <select name="preferred_room_id" id="s_pref">
+                            <option value="">None</option>
+                            {% for r in rooms %}
+                                <option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill green">Save Subject</button>
+                        <button type="button" class="btn-pill" onclick="document.getElementById('s_id').value='';document.getElementById('s_code').value='';document.getElementById('s_name').value='';">Clear</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card">
+            <form method="get" class="filter-row" style="padding:0;">
+                <input type="hidden" name="tab" value="subjects">
+                <select name="branch">
+                    <option value="">All Departments</option>
+                    {% for b in branches %}
+                        <option value="{{ b.name }}" {% if filter_branch == b.name %}selected{% endif %}>{{ b.name }}</option>
+                    {% endfor %}
+                </select>
+                <select name="semester">
+                    <option value="">All Semesters</option>
+                    {% for sem in all_semesters %}
+                        <option value="{{ sem }}" {% if filter_sem == sem|stringformat:"s" %}selected{% endif %}>Sem {{ sem }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="btn-pill blue">Filter</button>
+            </form>
+            <div class="table-responsive scroll-table">
+                <table class="modern-table">
+                    <thead><tr><th>Dept</th><th>Sem</th><th>Code</th><th>Short</th><th>Subject</th><th>Type</th><th>Hrs/Wk</th><th>Preferred Room</th><th>Actions</th></tr></thead>
+                    <tbody>
+                        {% for s in subjects %}
+                        <tr>
+                            <td>{{ s.branch.name|default:"-" }}</td>
+                            <td>{{ s.semester_id }}</td>
+                            <td>{{ s.code }}</td>
+                            <td>{{ s.short_code }}</td>
+                            <td>{{ s.name }}</td>
+                            <td>{{ s.type }}</td>
+                            <td>{{ s.weekly_lectures }}</td>
+                            <td>{{ s.preferred_room.room_name|default:"-" }}</td>
+                            <td>
+                                <button type="button" class="mini-btn mini-edit"
+                                    onclick="editSubject('{{ s.id }}', '{{ s.branch_id }}', '{{ s.semester_id }}', '{{ s.code|escapejs }}', '{{ s.short_code|escapejs }}', '{{ s.name|escapejs }}', '{{ s.type }}', '{{ s.weekly_lectures }}', '{{ s.preferred_room_id|default:'' }}')">Edit</button>
+                                <form method="post" action="{% url 'admin_subject_delete' s.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete subject {{ s.name|escapejs }}?');">
+                                    {% csrf_token %}
+                                    <button type="submit" class="mini-btn mini-del">Delete</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if tab == 'assignments' %}
+        <div class="panel-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+                <h3 style="margin-bottom:0;">Add / Edit Faculty-to-Subject-Section Mapping</h3>
+                <form method="post" action="{% url 'admin_panel' %}" style="display:inline; padding:0;">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="load_default_mappings">
+                    <button type="submit" class="btn-pill blue">Load Recommended 16-Batch Mappings</button>
+                </form>
+            </div>
+            <form method="post" action="{% url 'admin_assignment_save' %}" style="padding:0;">
+                {% csrf_token %}
+                <input type="hidden" name="assignment_id" id="a_id">
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Department</label>
+                        <select name="branch" id="a_branch">
+                            {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Semester</label>
+                        <select name="semester" id="a_sem">
+                            {% for sem in all_semesters %}<option value="{{ sem }}">Semester {{ sem }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Section</label>
+                        <select name="section" id="a_sec">
+                            <option value="A">Section A</option>
+                            <option value="B">Section B</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Subject</label>
+                        <select name="subject_id" id="a_subj" required>
+                            {% for s in subjects %}
+                                <option value="{{ s.id }}">{{ s.branch.name|default:"GEN" }}-S{{ s.semester_id }} | {{ s.code }} {{ s.name }} ({{ s.type }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Faculty</label>
+                        <select name="teacher_id" id="a_teacher" required>
+                            {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Pinned Room (Optional)</label>
+                        <select name="room_id" id="a_room">
+                            <option value="">Auto-Assign (OR-Tools)</option>
+                            {% for r in rooms %}<option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field"><label>Hours / Week</label><input type="number" name="weekly_hours" id="a_hrs" min="1" max="8" placeholder="Default"></div>
+                    <div class="field">
+                        <label>Batch</label>
+                        <select name="batch" id="a_batch">
+                            <option value="ALL">ALL</option>
+                            <option value="A">Batch A</option>
+                            <option value="B">Batch B</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill green">Save Mapping</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card">
+            <form method="get" class="filter-row" style="padding:0;">
+                <input type="hidden" name="tab" value="assignments">
+                <select name="branch">
+                    <option value="">All Depts</option>
+                    {% for b in branches %}<option value="{{ b.name }}" {% if filter_branch == b.name %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+                </select>
+                <select name="semester">
+                    <option value="">All Sems</option>
+                    {% for sem in all_semesters %}<option value="{{ sem }}" {% if filter_sem == sem|stringformat:"s" %}selected{% endif %}>Sem {{ sem }}</option>{% endfor %}
+                </select>
+                <select name="section">
+                    <option value="">All Sections</option>
+                    <option value="A" {% if filter_sec == "A" %}selected{% endif %}>Sec A</option>
+                    <option value="B" {% if filter_sec == "B" %}selected{% endif %}>Sec B</option>
+                </select>
+                <button type="submit" class="btn-pill blue">Filter</button>
+            </form>
+            <div class="table-responsive scroll-table">
+                <table class="modern-table">
+                    <thead><tr><th>Batch</th><th>Subject</th><th>Type</th><th>Faculty</th><th>Room</th><th>Hrs</th><th>Sub-Batch</th><th>Actions</th></tr></thead>
+                    <tbody>
+                        {% for a in assignments %}
+                        <tr>
+                            <td><strong>{{ a.branch }}-{{ a.semester }}{{ a.section }}</strong></td>
+                            <td>{{ a.subject.code }} — {{ a.subject.name }}</td>
+                            <td>{{ a.subject.type }}</td>
+                            <td>{{ a.teacher.name }}</td>
+                            <td>{{ a.room.room_name|default:"Auto" }}</td>
+                            <td>{{ a.effective_hours }}</td>
+                            <td>{{ a.batch }}</td>
+                            <td>
+                                <button type="button" class="mini-btn mini-edit"
+                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.section }}', '{{ a.subject_id }}', '{{ a.teacher_id }}', '{{ a.room_id|default:'' }}', '{{ a.effective_hours }}', '{{ a.batch }}')">Edit</button>
+                                <form method="post" action="{% url 'admin_assignment_delete' a.id %}" style="display:inline; padding:0;">
+                                    {% csrf_token %}
+                                    <button type="submit" class="mini-btn mini-del">Delete</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if tab == 'audit' %}
+        <div class="panel-card">
+            <h3>Post-Generation Clash Audit Report</h3>
+            <p style="margin-bottom:14px;">
+                Status:
+                {% if audit.is_valid %}
+                    <span class="badge-ok">VERIFIED: 0 Clashes Across {{ audit.total_slots }} Scheduled Hours</span>
+                {% else %}
+                    <span class="badge-err">{{ audit.total_clashes }} Clash(es) Detected</span>
+                {% endif %}
+            </p>
+            <table class="modern-table">
+                <thead><tr><th>Constraint Check</th><th>Violations</th><th>Details</th></tr></thead>
+                <tbody>
+                    <tr><td>Zero Teacher Clash</td><td>{{ audit.teacher_clashes|length }}</td><td>{{ audit.teacher_clashes|join:"; "|default:"0 Teacher Clashes" }}</td></tr>
+                    <tr><td>Zero Room / Lab Clash</td><td>{{ audit.room_clashes|length }}</td><td>{{ audit.room_clashes|join:"; "|default:"0 Room Clashes" }}</td></tr>
+                    <tr><td>Zero Batch / Section Clash</td><td>{{ audit.section_clashes|length }}</td><td>{{ audit.section_clashes|join:"; "|default:"0 Section Clashes" }}</td></tr>
+                    <tr><td>Room Type Matching (Theory vs Lab)</td><td>{{ audit.room_type_violations|length }}</td><td>{{ audit.room_type_violations|join:"; "|default:"Passed" }}</td></tr>
+                    <tr><td>Lunch Break Isolation (1–2 PM)</td><td>{{ audit.lunch_violations|length }}</td><td>{{ audit.lunch_violations|join:"; "|default:"Passed" }}</td></tr>
+                    <tr><td>2-Hour Contiguous Lab Rule</td><td>{{ audit.lab_continuity_violations|length }}</td><td>{{ audit.lab_continuity_violations|join:"; "|default:"Passed" }}</td></tr>
+                    <tr><td>Max {{ settings_obj.max_labs_per_day }} Lab / Day / Section</td><td>{{ audit.daily_lab_limit_violations|length }}</td><td>{{ audit.daily_lab_limit_violations|join:"; "|default:"Passed" }}</td></tr>
+                    <tr><td>Zero Mid-Day Student Gaps (Contiguous Daily Schedule)</td><td>{{ audit.mid_day_gaps|length }}</td><td>{{ audit.mid_day_gaps|join:"; "|default:"0 Mid-Day Gaps" }}</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="panel-card table-responsive scroll-table">
+            <h3>Faculty Weekly Teaching Load</h3>
+            <table class="modern-table">
+                <thead><tr><th>Faculty</th><th>Department</th><th>Designation</th><th>Assigned Hours / Week</th></tr></thead>
+                <tbody>
+                    {% for row in teacher_workload %}
+                    <tr>
+                        <td><strong>{{ row.teacher.name }}</strong></td>
+                        <td>{{ row.teacher.department }}</td>
+                        <td>{{ row.teacher.designation }}</td>
+                        <td>{{ row.hours }} hrs</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </div>
+
+    <script>
+        function editTeacher(id, name, desig, dept, phone, email, maxhrs, unavail) {
+            document.getElementById('t_id').value = id;
+            document.getElementById('t_name').value = name;
+            document.getElementById('t_desig').value = desig;
+            document.getElementById('t_dept').value = dept || 'CSE';
+            document.getElementById('t_phone').value = phone;
+            document.getElementById('t_email').value = email;
+            document.getElementById('t_maxhrs').value = maxhrs;
+            document.getElementById('t_unavail').value = unavail;
+            window.scrollTo({top: 0, behavior: 'smooth'});
+        }
+        function resetTeacherForm() {
+            ['t_id','t_name','t_desig','t_phone','t_email','t_unavail'].forEach(k => document.getElementById(k).value = '');
+            document.getElementById('t_maxhrs').value = 5;
+        }
+        function editRoom(id, name, type, cap) {
+            document.getElementById('r_id').value = id;
+            document.getElementById('r_name').value = name;
+            document.getElementById('r_type').value = type;
+            document.getElementById('r_cap').value = cap;
+            window.scrollTo({top: 0, behavior: 'smooth'});
+        }
+        function editSubject(id, brId, sem, code, shortCode, name, type, hrs, prefRoom) {
+            document.getElementById('s_id').value = id;
+            document.getElementById('s_branch').value = brId;
+            document.getElementById('s_sem').value = sem;
+            document.getElementById('s_code').value = code;
+            document.getElementById('s_short').value = shortCode;
+            document.getElementById('s_name').value = name;
+            document.getElementById('s_type').value = type;
+            document.getElementById('s_hrs').value = hrs;
+            document.getElementById('s_pref').value = prefRoom;
+            window.scrollTo({top: 0, behavior: 'smooth'});
+        }
+        function editAssignment(id, br, sem, sec, subjId, teacherId, roomId, hrs, batch) {
+            document.getElementById('a_id').value = id;
+            document.getElementById('a_branch').value = br;
+            document.getElementById('a_sem').value = sem;
+            document.getElementById('a_sec').value = sec;
+            document.getElementById('a_subj').value = subjId;
+            document.getElementById('a_teacher').value = teacherId;
+            document.getElementById('a_room').value = roomId;
+            document.getElementById('a_hrs').value = hrs;
+            document.getElementById('a_batch').value = batch;
+            window.scrollTo({top: 0, behavior: 'smooth'});
+        }
+    </script>
+</body>
+</html>

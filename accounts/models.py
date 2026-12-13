@@ -1,7 +1,8 @@
 from django.db import models
 
+
 class Program(models.Model):
-    name = models.CharField(max_length=100)
+    name = models.CharField(max_length=100, unique=True)
 
     class Meta:
         db_table = "programme"
@@ -9,83 +10,189 @@ class Program(models.Model):
     def __str__(self):
         return self.name
 
+
 class Branch(models.Model):
-    name = models.CharField(max_length=100)
-    program = models.ForeignKey(Program, on_delete=models.CASCADE)
+    name = models.CharField(max_length=100, unique=True)
+    full_name = models.CharField(max_length=150, blank=True, default="")
+    program = models.ForeignKey(Program, on_delete=models.CASCADE, related_name="branches")
 
     class Meta:
         db_table = "branch"
+        ordering = ["name"]
 
     def __str__(self):
-        return self.name
+        return f"{self.name} ({self.full_name})" if self.full_name else self.name
+
 
 class Teacher(models.Model):
     name = models.CharField(max_length=120)
-    designation = models.CharField(max_length=50, null=True)
-    department = models.CharField(max_length=100, null=True)
-    email = models.EmailField(max_length=120, null=True)
+    designation = models.CharField(max_length=100, null=True, blank=True)
+    department = models.CharField(max_length=100, null=True, blank=True)
+    email = models.EmailField(max_length=120, null=True, blank=True)
+    phone = models.CharField(max_length=30, null=True, blank=True)
+    max_hours_per_day = models.PositiveIntegerField(default=5)
+    unavailable_slots = models.JSONField(default=list, blank=True)
 
     class Meta:
         db_table = "teacher"
+        ordering = ["department", "name"]
 
     def __str__(self):
-        return self.name
+        return f"{self.name} ({self.department})" if self.department else self.name
+
 
 class Room(models.Model):
-    room_name = models.CharField(max_length=100)
-    room_type = models.CharField(max_length=50) # 'THEORY' or 'LAB'
+    ROOM_TYPE_CHOICES = [
+        ("THEORY", "Lecture Classroom"),
+        ("LAB", "Laboratory"),
+    ]
+
+    room_name = models.CharField(max_length=100, unique=True)
+    room_type = models.CharField(max_length=50, choices=ROOM_TYPE_CHOICES)
+    capacity = models.PositiveIntegerField(default=60)
 
     class Meta:
         db_table = "rooms"
+        ordering = ["room_type", "room_name"]
 
     def __str__(self):
-        return self.room_name
+        return f"{self.room_name} [{self.room_type}]"
+
 
 class Subject(models.Model):
+    SUBJECT_TYPE_CHOICES = [
+        ("THEORY", "Theory"),
+        ("LAB", "Lab"),
+        ("PROJECT_WORKSHOP", "Project / Workshop"),
+    ]
+
+    branch = models.ForeignKey(
+        Branch, on_delete=models.CASCADE, related_name="subjects", null=True, blank=True
+    )
     semester_id = models.IntegerField()
-    code = models.CharField(max_length=20)
-    name = models.CharField(max_length=100)
-    type = models.CharField(max_length=10) # 'THEORY' or 'LAB'
+    code = models.CharField(max_length=30)
+    name = models.CharField(max_length=150)
+    short_code = models.CharField(max_length=30, blank=True, default="")
+    type = models.CharField(max_length=20, choices=SUBJECT_TYPE_CHOICES)
     weekly_lectures = models.IntegerField(default=3)
+    preferred_room = models.ForeignKey(
+        Room,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="preferred_subjects",
+    )
 
     class Meta:
         db_table = "subject"
+        ordering = ["branch__name", "semester_id", "type", "code"]
 
     def __str__(self):
-        return self.name
+        label = self.short_code or self.code
+        branch_name = self.branch.name if self.branch else "GEN"
+        return f"{branch_name} S{self.semester_id} | {label} - {self.name}"
 
-# --- PHASE 1: THE REQUIREMENT (Teacher's Input) ---
+
+class ScheduleSettings(models.Model):
+    session_name = models.CharField(
+        max_length=120, default="July–December 2026 (Odd Semester)"
+    )
+    include_saturday = models.BooleanField(default=False)
+    max_labs_per_day = models.PositiveIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "schedule_settings"
+
+    @classmethod
+    def get_solo(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        days_mode = "Mon–Sat" if self.include_saturday else "Mon–Fri"
+        return f"{self.session_name} ({days_mode})"
+
+
+# --- PHASE 1: THE REQUIREMENT (Faculty-to-Subject-Section Mapping) ---
 class TimetableEntry(models.Model):
+    BATCH_CHOICES = [
+        ("ALL", "All"),
+        ("A", "Batch A"),
+        ("B", "Batch B"),
+    ]
+
     subject = models.ForeignKey(Subject, on_delete=models.CASCADE)
     teacher = models.ForeignKey(Teacher, on_delete=models.CASCADE)
-    room = models.ForeignKey(Room, on_delete=models.CASCADE)
-    
+    room = models.ForeignKey(
+        Room,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        help_text="Optional pinned room. Leave blank for OR-Tools auto-assignment.",
+    )
+
     semester = models.IntegerField()
     section = models.CharField(max_length=10)
     branch = models.CharField(max_length=50)
-    
+    batch = models.CharField(max_length=10, choices=BATCH_CHOICES, default="ALL")
+    weekly_hours = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Weekly hours override; defaults to Subject.weekly_lectures.",
+    )
+
     day = models.CharField(max_length=20, null=True, blank=True)
     time_slot = models.CharField(max_length=50, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "timetable_entry"
+        indexes = [
+            models.Index(fields=["branch", "semester", "section"]),
+        ]
+        ordering = ["branch", "semester", "section", "subject__type", "subject__code"]
+
+    @property
+    def effective_hours(self):
+        return self.weekly_hours if self.weekly_hours is not None else self.subject.weekly_lectures
 
     def __str__(self):
-        return f"Req: {self.branch} Sem {self.semester} - {self.subject.name}"
+        return (
+            f"{self.branch}-{self.semester}{self.section} | "
+            f"{self.subject.short_code or self.subject.name} ({self.teacher.name})"
+        )
 
-# --- PHASE 2: THE REAL-WORLD SCHEDULE (The Calculated Draft) ---
+
+# --- PHASE 2: THE REAL-WORLD SCHEDULE (Generated Clash-Free Slots) ---
 class ScheduleSlot(models.Model):
-    requirement = models.ForeignKey(TimetableEntry, on_delete=models.CASCADE, related_name="assigned_slots")
-    
+    requirement = models.ForeignKey(
+        TimetableEntry, on_delete=models.CASCADE, related_name="assigned_slots"
+    )
+    assigned_room = models.ForeignKey(
+        Room,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="scheduled_slots",
+    )
+
     day = models.CharField(max_length=20)
     time_slot = models.CharField(max_length=50)
-    
-    is_published = models.BooleanField(default=False)
+
+    is_published = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "schedule_slot"
+        indexes = [
+            models.Index(fields=["day", "time_slot"]),
+        ]
+
+    @property
+    def room_obj(self):
+        return self.assigned_room or self.requirement.room
 
     def __str__(self):
-        return f"{self.requirement.subject.name} | {self.day} | {self.time_slot}"
+        room_label = self.room_obj.room_name if self.room_obj else "TBA"
+        return f"{self.requirement.branch}-{self.requirement.semester}{self.requirement.section} | {self.requirement.subject.name} | {self.day} {self.time_slot} ({room_label})"
