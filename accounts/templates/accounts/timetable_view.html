@@ -5,9 +5,49 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Class Timetable | MITS</title>
+    <title>Class Timetable | MITS Gwalior</title>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{% static 'accounts/teacher-style.css' %}">
+    <style>
+        .project-card {
+            background-color: #f3e5f5;
+            border-left: 4px solid #8e24aa;
+            color: #4a148c;
+        }
+        .alert-banner {
+            max-width: 900px;
+            margin: 0 auto 20px;
+            padding: 12px 18px;
+            border-radius: 10px;
+            text-align: center;
+            background: #e8f5e9;
+            color: #1b5e20;
+            border-left: 4px solid #2e7d32;
+            font-weight: 500;
+        }
+        .nav-actions {
+            display: flex;
+            justify-content: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 20px;
+        }
+        .secondary-btn {
+            background: #0f4c75;
+            color: white;
+            text-decoration: none;
+            padding: 12px 24px;
+            border-radius: 50px;
+            font-weight: 600;
+            display: inline-block;
+            border: none;
+            cursor: pointer;
+        }
+        .secondary-btn:hover { background: #3282b8; }
+        @media print {
+            .action-footer, .nav-actions { display: none; }
+        }
+    </style>
 </head>
 <body>
 
@@ -22,12 +62,26 @@
     </header>
 
     <div class="main-container">
+        {% if messages %}
+            {% for message in messages %}
+                <div class="alert-banner">{{ message }}</div>
+            {% endfor %}
+        {% endif %}
+
         <div class="header-section">
             <h2 class="timetable-title">
-                Academic Schedule: {{ request.session.branch }}
-                <span class="badge">Section {{ request.session.section }}</span>
+                Academic Schedule: {{ branch }}
+                <span class="badge">Semester {{ semester }}</span>
+                <span class="badge">Section {{ section }}</span>
             </h2>
         </div>
+
+        {% if not has_slots %}
+            <div class="alert-banner" style="background:#fff3cd; color:#856404; border-left-color:#d4a017;">
+                Timetable for this semester has not been published by the faculty coordinator yet.
+                {% if can_manage %}<br><small>Use Teacher Input or the Admin Panel to assign faculty mappings and click Generate Timetable.</small>{% endif %}
+            </div>
+        {% endif %}
 
         <div class="table-responsive">
             <table class="modern-table">
@@ -46,18 +100,16 @@
                         {% for slot in time_slots %}
                             <td data-label="{{ slot }}">
                                 {% with day_data=timetable|get_item:day %}
-                                {% with value=day_data|get_item:slot %}
-                                    
-                                    {% if value == "LUNCH" %}
-                                        <div class="lunch-box">🍴 LUNCH</div>
-                                    {% elif value == "Free" or not value %}
+                                {% with cell=day_data|get_item:slot %}
+                                    {% if cell and cell.type == "LUNCH" %}
+                                        <div class="lunch-box">LUNCH BREAK</div>
+                                    {% elif not cell %}
                                         <div class="free-box">Free</div>
                                     {% else %}
-                                        <div class="subject-box {% if 'LAB' in value %}lab-card{% else %}theory-card{% endif %}">
-                                            {{ value|linebreaksbr }}
+                                        <div class="subject-box {% if cell.type == 'LAB' %}lab-card{% elif cell.type == 'PROJECT' %}project-card{% else %}theory-card{% endif %}">
+                                            {{ cell.text|linebreaksbr }}
                                         </div>
                                     {% endif %}
-
                                 {% endwith %}
                                 {% endwith %}
                             </td>
@@ -68,10 +120,23 @@
             </table>
         </div>
 
+        {% if has_slots %}
         <div class="action-footer">
             <a href="{% url 'download_pdf' %}" class="download-btn">
-                <span>📥</span> Download PDF Schedule
+                Download PDF Schedule
             </a>
+        </div>
+        {% endif %}
+
+        <div class="nav-actions">
+            {% if has_slots %}
+            <button type="button" onclick="window.print()" class="secondary-btn">Print Timetable</button>
+            {% endif %}
+            <a href="{% url 'program_select' %}" class="secondary-btn">Change Department / Semester</a>
+            {% if can_manage %}
+                <a href="{% url 'teacher_input' %}" class="secondary-btn">Edit Section Mappings</a>
+                <a href="{% url 'admin_panel' %}" class="secondary-btn">Admin Panel</a>
+            {% endif %}
         </div>
     </div>
 

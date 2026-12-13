@@ -1,106 +1,192 @@
-from django.shortcuts import render, redirect
-from django.contrib.auth import authenticate, login
-from django.contrib.auth.decorators import login_required
+from collections import defaultdict
+from functools import wraps
+
 from django.contrib import messages
+from django.contrib.auth import authenticate, login, logout
+from django.db import IntegrityError
 from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
 
-# Models
-from .models import Subject, Teacher, Room, TimetableEntry, Branch, ScheduleSlot
-
-# ReportLab PDF Imports
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter, landscape
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER
-import random
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
-# --- Helper Function for Clash Checking ---
+from .models import (
+    Branch,
+    Program,
+    Room,
+    ScheduleSettings,
+    ScheduleSlot,
+    Subject,
+    Teacher,
+    TimetableEntry,
+)
+from .solver import (
+    DISPLAY_SLOTS,
+    LUNCH_SLOT,
+    TEACHING_SLOTS,
+    audit_schedule,
+    get_active_days,
+    solve_global_timetable,
+)
 
-def is_slot_available(teacher_id, room_id, branch, semester, section, day, time_slot):
-    """
-    Validates if a specific time slot is strictly available across the entire university.
-    """
-    # CONSTRAINT 1: The Teacher Check
-    if ScheduleSlot.objects.filter(requirement__teacher_id=teacher_id, day=day, time_slot=time_slot).exists():
-        return False
 
-    # CONSTRAINT 2: The Room Check
-    if ScheduleSlot.objects.filter(requirement__room_id=room_id, day=day, time_slot=time_slot).exists():
-        return False
+# --- RBAC Helpers ---
 
-    # CONSTRAINT 3: The Student Group Check
-    if ScheduleSlot.objects.filter(
-        requirement__branch=branch, requirement__semester=semester,
-        requirement__section=section, day=day, time_slot=time_slot
-    ).exists():
-        return False
+def is_teacher_user(user) -> bool:
+    return bool(
+        user.is_authenticated
+        and (user.is_superuser or user.groups.filter(name="teacher_role").exists())
+    )
 
-    return True
+
+def teacher_required(view_func):
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            messages.error(request, "Please log in with a Teacher / Coordinator account.")
+            return redirect("teacher_login")
+        if not is_teacher_user(request.user):
+            messages.error(request, "Access denied. Teacher / Coordinator role required.")
+            return redirect("program_select")
+        if request.session.get("role") == "student":
+            messages.error(
+                request,
+                "You are currently in Student view mode. Log in as Teacher to edit or generate.",
+            )
+            return redirect("teacher_login")
+        return view_func(request, *args, **kwargs)
+
+    return _wrapped
+
 
 # --- Account & Role Management ---
 
 def splash_page(request):
-    return render(request, 'accounts/splash_page.html')
+    return render(request, "accounts/splash_page.html")
+
 
 def role_select_page(request):
-    return render(request, 'accounts/role_select.html')
+    return render(request, "accounts/role_select.html")
+
 
 def select_role(request, role):
-    request.session['role'] = role
-    return redirect("teacher_login") if role == "teacher" else redirect("program_select")
+    if role == "teacher":
+        request.session["role"] = "teacher"
+        if is_teacher_user(request.user):
+            return redirect("program_select")
+        return redirect("teacher_login")
+    request.session["role"] = "student"
+    return redirect("program_select")
+
 
 def teacher_login(request):
     if request.method == "POST":
-        u, p = request.POST.get("username"), request.POST.get("password")
-        user = authenticate(request, username=u, password=p)
-        if user and user.groups.filter(name="teacher_role").exists():
+        username = (request.POST.get("username") or "").strip()
+        password = request.POST.get("password") or ""
+        user = authenticate(request, username=username, password=password)
+        if user and (user.is_superuser or user.groups.filter(name="teacher_role").exists()):
             login(request, user)
+            request.session["role"] = "teacher"
             return redirect("program_select")
-        messages.error(request, "Invalid credentials or not a teacher")
+        messages.error(request, "Invalid credentials or account lacks Teacher / Coordinator access.")
     return render(request, "accounts/teacher_login.html")
+
+
+def teacher_logout(request):
+    logout(request)
+    request.session.pop("role", None)
+    messages.success(request, "Logged out successfully.")
+    return redirect("role_select_page")
+
 
 def program_select(request):
     if request.method == "POST":
-        request.session['program'] = request.POST.get('program')
-        request.session['branch'] = request.POST.get('branch')
-        request.session['semester'] = request.POST.get('semester')
-        request.session['section'] = request.POST.get('section')
-        
-        # Check if the user clicked a history button
-        if request.POST.get('action') == 'view_history':
-            return redirect("timetable_view")
-            
-        # IMPORTANT: This forces non-teachers to skip the input page!
-        if request.session.get('role') == "teacher":
-            return redirect("teacher_input")
-        else:
-            return redirect("timetable_view")
-    
-    # FETCH HISTORY
-    generated_timetables = TimetableEntry.objects.exclude(day__isnull=True).values(
-        'branch', 'semester', 'section'
-    ).distinct()
+        program = request.POST.get("program") or "B.Tech"
+        branch = request.POST.get("branch")
+        semester = request.POST.get("semester")
+        section = request.POST.get("section")
 
-    branches = Branch.objects.values('name')
+        if branch and semester and section:
+            request.session["program"] = program
+            request.session["branch"] = branch
+            request.session["semester"] = int(semester)
+            request.session["section"] = section
 
-    return render(request, "accounts/program_select.html", {
-        "generated_timetables": generated_timetables,
-        "branches": branches
-    })
+            if request.POST.get("action") == "view_history":
+                return redirect("timetable_view")
+
+            if is_teacher_user(request.user) and request.session.get("role") == "teacher":
+                return redirect("teacher_input")
+            return redirect("timetable_view")
+
+        messages.error(request, "Please select Department, Semester, and Section.")
+
+    # Query actually published timetables from ScheduleSlot
+    generated_timetables = (
+        ScheduleSlot.objects.filter(is_published=True)
+        .values(
+            "requirement__branch",
+            "requirement__semester",
+            "requirement__section",
+        )
+        .distinct()
+        .order_by(
+            "requirement__branch",
+            "requirement__semester",
+            "requirement__section",
+        )
+    )
+
+    programs = Program.objects.all()
+    branches = Branch.objects.all()
+    db_semesters = sorted(
+        set(Subject.objects.values_list("semester_id", flat=True))
+        | {1, 3, 5, 7}
+    )
+    sections = sorted(
+        set(TimetableEntry.objects.values_list("section", flat=True)) | {"A", "B"}
+    )
+    can_manage = is_teacher_user(request.user) and request.session.get("role") == "teacher"
+
+    return render(
+        request,
+        "accounts/program_select.html",
+        {
+            "generated_timetables": generated_timetables,
+            "programs": programs,
+            "branches": branches,
+            "semesters": db_semesters,
+            "sections": sections,
+            "can_manage": can_manage,
+            "schedule_settings": ScheduleSettings.get_solo(),
+        },
+    )
 
 
 # --- Teacher Input Section ---
 
-@login_required
+@teacher_required
 def teacher_input(request):
     semester = request.session.get("semester")
     section = request.session.get("section")
     branch = request.session.get("branch")
 
-    subjects = Subject.objects.filter(semester_id=semester)
-    teachers = Teacher.objects.all()
-    rooms = Room.objects.all()
+    if not all([semester, section, branch]):
+        messages.error(request, "Please select Department, Semester, and Section first.")
+        return redirect("program_select")
+
+    semester = int(semester)
+    subjects = Subject.objects.filter(branch__name=branch, semester_id=semester).order_by(
+        "type", "code"
+    )
+    if not subjects.exists():
+        subjects = Subject.objects.filter(semester_id=semester).order_by("type", "code")
+
+    teachers = Teacher.objects.all().order_by("department", "name")
+    rooms = Room.objects.all().order_by("room_type", "room_name")
 
     if request.method == "POST":
         action = request.POST.get("action")
@@ -108,135 +194,215 @@ def teacher_input(request):
         if action == "add":
             subject_id = request.POST.get("subject")
             teacher_id = request.POST.get("teacher_id")
-            room_id = request.POST.get("room_id")
-            duration = int(request.POST.get("duration", 1))
+            room_id = request.POST.get("room_id") or None
+            batch = request.POST.get("batch") or "ALL"
+            duration = int(request.POST.get("duration") or 1)
 
-            if subject_id and teacher_id and room_id:
-                for _ in range(duration):
-                    TimetableEntry.objects.create(
-                        subject_id=subject_id, teacher_id=teacher_id, room_id=room_id,
-                        semester=semester, section=section, branch=branch
+            if subject_id and teacher_id:
+                subj = get_object_or_404(Subject, pk=subject_id)
+                rm = get_object_or_404(Room, pk=room_id) if room_id else None
+
+                if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
+                    messages.error(
+                        request,
+                        f"Room type mismatch: {subj.name} ({subj.type}) cannot be pinned to {rm.room_name} ({rm.room_type}).",
                     )
-                messages.success(request, f"Added {duration} lectures successfully.")
+                else:
+                    TimetableEntry.objects.update_or_create(
+                        branch=branch,
+                        semester=semester,
+                        section=section,
+                        subject=subj,
+                        batch=batch,
+                        defaults={
+                            "teacher_id": teacher_id,
+                            "room": rm,
+                            "weekly_hours": duration,
+                        },
+                    )
+                    messages.success(
+                        request,
+                        f"Saved {subj.name} ({duration} hrs/week) for {branch}-{semester}{section}.",
+                    )
+                return redirect("teacher_input")
+
+        elif action == "delete_entry":
+            entry_id = request.POST.get("entry_id")
+            TimetableEntry.objects.filter(
+                pk=entry_id, branch=branch, semester=semester, section=section
+            ).delete()
+            ScheduleSlot.objects.filter(
+                requirement_id=entry_id
+            ).delete()
+            messages.success(request, "Removed subject assignment.")
+            return redirect("teacher_input")
 
         elif action == "reset":
-            TimetableEntry.objects.filter(semester=semester, section=section, branch=branch).delete()
-            # Also clear the generated slots for this class
-            ScheduleSlot.objects.filter(requirement__semester=semester, requirement__section=section, requirement__branch=branch).delete()
+            TimetableEntry.objects.filter(
+                semester=semester, section=section, branch=branch
+            ).delete()
+            ScheduleSlot.objects.filter(
+                requirement__semester=semester,
+                requirement__section=section,
+                requirement__branch=branch,
+            ).delete()
             messages.success(request, "Requirements and timetable cleared for this section.")
             return redirect("teacher_input")
 
         elif action == "generate":
-            if not TimetableEntry.objects.filter(semester=semester, section=section, branch=branch).exists():
+            if not TimetableEntry.objects.filter(
+                semester=semester, section=section, branch=branch
+            ).exists():
                 messages.error(request, "Please add subjects first!")
             else:
-                # Triggers the new backtracking engine
                 return redirect("generate_timetable")
 
-    entries = TimetableEntry.objects.filter(semester=semester, section=section, branch=branch)
+        elif action == "generate_global":
+            res = solve_global_timetable()
+            if res.success:
+                messages.success(request, res.message)
+                return redirect("timetable_view")
+            for diag in res.diagnostics:
+                messages.error(request, diag)
+            messages.error(request, res.message)
+            return redirect("teacher_input")
 
-    return render(request, "accounts/teacher_input.html", {
-        "subjects": subjects, "teachers": teachers, "rooms": rooms,
-        "entries": entries, "semester": semester, "branch": branch, "section": section
-    })
+    entries = (
+        TimetableEntry.objects.filter(semester=semester, section=section, branch=branch)
+        .select_related("subject", "teacher", "room")
+        .order_by("subject__type", "subject__code")
+    )
+
+    return render(
+        request,
+        "accounts/teacher_input.html",
+        {
+            "subjects": subjects,
+            "teachers": teachers,
+            "rooms": rooms,
+            "entries": entries,
+            "semester": semester,
+            "branch": branch,
+            "section": section,
+        },
+    )
 
 
-# --- The Smart Generator (Production Grade) ---
+# --- OR-Tools CP-SAT Timetable Generator ---
 
-@login_required
+@teacher_required
 def generate_timetable(request):
+    scope = request.GET.get("scope", "section")
+
+    if scope == "all":
+        res = solve_global_timetable()
+        if res.success:
+            messages.success(request, res.message)
+        else:
+            messages.error(request, res.message)
+            for diag in res.diagnostics:
+                messages.error(request, diag)
+        return redirect("admin_panel")
+
     sem = request.session.get("semester")
     sec = request.session.get("section")
     br = request.session.get("branch")
 
-    # 1. Clear previous drafts for this specific class
-    ScheduleSlot.objects.filter(requirement__semester=sem, requirement__section=sec, requirement__branch=br).delete()
+    if not all([sem, sec, br]):
+        messages.error(request, "Please select Department, Semester, and Section first.")
+        return redirect("program_select")
 
-    # 2. Fetch all requirements created in teacher_input
-    entries = list(TimetableEntry.objects.filter(semester=sem, section=sec, branch=br))
-    
-    # 3. Optimize processing order: LABs first (hardest to place), then Theory
-    entries.sort(key=lambda x: (1 if x.subject.type == 'LAB' else 0), reverse=True)
+    res = solve_global_timetable(branch=br, semester=int(sem), section=sec)
+    if res.success:
+        messages.success(request, res.message)
+        return redirect("timetable_view")
 
-    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-    time_slots = ["10-11", "11-12", "12-1", "2-3", "3-4", "4-5", "5-6"]
-    lab_pairs = [("10-11", "11-12"), ("11-12", "12-1"), ("2-3", "3-4"), ("3-4", "4-5"), ("4-5", "5-6")]
-
-    # 4. The Recursive Backtracking Algorithm
-    def solve(index):
-        if index == len(entries):
-            return True 
-
-        entry = entries[index]
-        is_lab = entry.subject.type == "LAB"
-
-        for day in days:
-            # Soft Constraint: Prefer not to teach the same theory subject twice in one day
-            if not is_lab and ScheduleSlot.objects.filter(
-                requirement__subject=entry.subject, requirement__branch=br, 
-                requirement__semester=sem, requirement__section=sec, day=day
-            ).exists():
-                continue
-
-            if is_lab:
-                # Labs require two consecutive, clash-free slots
-                for s1, s2 in lab_pairs:
-                    if is_slot_available(entry.teacher.id, entry.room.id, br, sem, sec, day, s1) and \
-                       is_slot_available(entry.teacher.id, entry.room.id, br, sem, sec, day, s2):
-                        
-                        slot1 = ScheduleSlot.objects.create(requirement=entry, day=day, time_slot=s1)
-                        slot2 = ScheduleSlot.objects.create(requirement=entry, day=day, time_slot=s2)
-                        
-                        if solve(index + 1):
-                            return True
-                        
-                        slot1.delete()
-                        slot2.delete()
-            else:
-                # Theory requires a single clash-free slot
-                for slot in time_slots:
-                    if is_slot_available(entry.teacher.id, entry.room.id, br, sem, sec, day, slot):
-                        
-                        slot_obj = ScheduleSlot.objects.create(requirement=entry, day=day, time_slot=slot)
-                        
-                        if solve(index + 1):
-                            return True
-                            
-                        slot_obj.delete()
-
-        return False
-
-    success = solve(0)
-
-    if success:
-        messages.success(request, "Enterprise-grade timetable generated perfectly with zero clashes!")
-    else:
-        messages.error(request, "Algorithm failed to find a clash-free combination. You lack available teachers/rooms for this workload.")
-        
-    return redirect("timetable_view")
+    messages.error(request, res.message)
+    for diag in res.diagnostics:
+        messages.error(request, diag)
+    return redirect("teacher_input")
 
 
-# --- Output Views ---
+# --- Read-Only Timetable Output & PDF Views ---
 
 def timetable_view(request):
-    sem, sec, br = request.session.get("semester"), request.session.get("section"), request.session.get("branch")
-    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-    time_slots = ["10-11", "11-12", "12-1", "1-2", "2-3", "3-4", "4-5", "5-6"]
+    sem = request.session.get("semester")
+    sec = request.session.get("section")
+    br = request.session.get("branch")
 
-    timetable = {day: {slot: "Free" for slot in time_slots} for day in days}
-    for d in days: timetable[d]["1-2"] = "LUNCH"
+    if not all([sem, sec, br]):
+        messages.error(request, "Please select your Department, Semester, and Section first.")
+        return redirect("program_select")
 
-    # Query ScheduleSlot for the generated final matrix
-    drafts = ScheduleSlot.objects.filter(requirement__semester=sem, requirement__section=sec, requirement__branch=br)
+    sem = int(sem)
+    days = get_active_days()
+    time_slots = list(DISPLAY_SLOTS)
 
+    timetable = {day: {slot: None for slot in time_slots} for day in days}
+    for d in days:
+        timetable[d][LUNCH_SLOT] = {"type": "LUNCH", "text": "LUNCH"}
+
+    drafts = (
+        ScheduleSlot.objects.filter(
+            requirement__semester=sem,
+            requirement__section=sec,
+            requirement__branch=br,
+            is_published=True,
+        )
+        .select_related(
+            "requirement",
+            "requirement__subject",
+            "requirement__teacher",
+            "requirement__room",
+            "assigned_room",
+        )
+        .order_by("requirement__batch")
+    )
+
+    grouped = defaultdict(list)
     for draft in drafts:
-        req = draft.requirement
-        text = f"{req.subject.name}\n{req.teacher.name}\n({req.room.room_name})"
-        timetable[draft.day][draft.time_slot] = text
+        if draft.day in timetable and draft.time_slot in timetable[draft.day]:
+            grouped[(draft.day, draft.time_slot)].append(draft)
 
-    return render(request, "accounts/timetable_view.html", {
-        "timetable": timetable, "days": days, "time_slots": time_slots
-    })
+    for (day, slot), items in grouped.items():
+        lines = []
+        has_lab = False
+        has_proj = False
+        for item in items:
+            req = item.requirement
+            rm = item.room_obj
+            room_name = rm.room_name if rm else "TBA"
+            batch_tag = f" [Batch {req.batch}]" if req.batch != "ALL" else ""
+            short_lbl = req.subject.short_code or req.subject.code
+            lines.append(
+                f"{req.subject.name} ({short_lbl}){batch_tag}\n{req.teacher.name}\n({room_name})"
+            )
+            if req.subject.type == "LAB":
+                has_lab = True
+            elif req.subject.type == "PROJECT_WORKSHOP":
+                has_proj = True
+
+        card_type = "LAB" if has_lab else ("PROJECT" if has_proj else "THEORY")
+        timetable[day][slot] = {
+            "type": card_type,
+            "text": "\n---\n".join(lines),
+        }
+
+    can_manage = is_teacher_user(request.user) and request.session.get("role") == "teacher"
+    return render(
+        request,
+        "accounts/timetable_view.html",
+        {
+            "timetable": timetable,
+            "days": days,
+            "time_slots": time_slots,
+            "branch": br,
+            "semester": sem,
+            "section": sec,
+            "can_manage": can_manage,
+            "has_slots": drafts.exists(),
+        },
+    )
 
 
 def download_timetable_pdf(request):
@@ -245,63 +411,446 @@ def download_timetable_pdf(request):
     br = request.session.get("branch")
 
     if not all([sem, sec, br]):
-        return HttpResponse("Please select Program/Branch/Semester first.")
+        return HttpResponse("Please select Department/Semester/Section first.")
 
-    response = HttpResponse(content_type='application/pdf')
-    response['Content-Disposition'] = f'attachment; filename="{br}_Sem{sem}_{sec}_Timetable.pdf"'
+    sem = int(sem)
+    response = HttpResponse(content_type="application/pdf")
+    response["Content-Disposition"] = (
+        f'attachment; filename="{br}_Sem{sem}_{sec}_Timetable.pdf"'
+    )
 
-    doc = SimpleDocTemplate(response, pagesize=landscape(letter))
+    doc = SimpleDocTemplate(
+        response,
+        pagesize=landscape(letter),
+        leftMargin=24,
+        rightMargin=24,
+        topMargin=24,
+        bottomMargin=24,
+    )
     elements = []
     styles = getSampleStyleSheet()
-    
-    cell_style = ParagraphStyle(
-        'TableCell', parent=styles['Normal'],
-        fontSize=8, leading=10, alignment=TA_CENTER 
-    )
-    
-    elements.append(Paragraph(f"MADHAV INSTITUTE OF TECHNOLOGY & SCIENCE, GWALIOR", styles['Title']))
-    elements.append(Paragraph(f"Class Timetable: {br} | Semester: {sem} | Section: {sec}", styles['Heading2']))
-    elements.append(Paragraph("<br/><br/>", styles['Normal']))
 
-    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-    time_slots = ["10-11", "11-12", "12-1", "1-2", "2-3", "3-4", "4-5", "5-6"]
-    
-    data = [[Paragraph(f"<b>Day / Time</b>", cell_style)] + [Paragraph(f"<b>{slot}</b>", cell_style) for slot in time_slots]]
-    
-    drafts = ScheduleSlot.objects.filter(requirement__semester=sem, requirement__section=sec, requirement__branch=br)
+    cell_style = ParagraphStyle(
+        "TableCell",
+        parent=styles["Normal"],
+        fontSize=7.5,
+        leading=9.5,
+        alignment=TA_CENTER,
+    )
+
+    elements.append(
+        Paragraph("MADHAV INSTITUTE OF TECHNOLOGY & SCIENCE, GWALIOR", styles["Title"])
+    )
+    elements.append(
+        Paragraph(
+            f"Class Timetable: {br} | Semester: {sem} | Section: {sec} | {ScheduleSettings.get_solo().session_name}",
+            styles["Heading3"],
+        )
+    )
+    elements.append(Paragraph("<br/>", styles["Normal"]))
+
+    days = get_active_days()
+    time_slots = list(DISPLAY_SLOTS)
+
+    data = [
+        [Paragraph("<b>Day / Time</b>", cell_style)]
+        + [Paragraph(f"<b>{slot}</b>", cell_style) for slot in time_slots]
+    ]
+
+    drafts = list(
+        ScheduleSlot.objects.filter(
+            requirement__semester=sem,
+            requirement__section=sec,
+            requirement__branch=br,
+            is_published=True,
+        ).select_related(
+            "requirement",
+            "requirement__subject",
+            "requirement__teacher",
+            "requirement__room",
+            "assigned_room",
+        )
+    )
+    by_cell = defaultdict(list)
+    for d in drafts:
+        by_cell[(d.day, d.time_slot)].append(d)
 
     for day in days:
         row = [Paragraph(f"<b>{day}</b>", cell_style)]
         for slot in time_slots:
-            if slot == "1-2":
+            if slot == LUNCH_SLOT:
                 row.append(Paragraph("<b>LUNCH</b>", cell_style))
                 continue
-            
-            draft = drafts.filter(day=day, time_slot=slot).first()
-            if draft:
-                req = draft.requirement
-                cell_text = f"<b>{req.subject.name}</b><br/>{req.teacher.name}<br/>({req.room.room_name})"
-                row.append(Paragraph(cell_text, cell_style))
+
+            items = by_cell.get((day, slot), [])
+            if items:
+                parts = []
+                for item in items:
+                    req = item.requirement
+                    rm = item.room_obj
+                    room_name = rm.room_name if rm else "TBA"
+                    short_lbl = req.subject.short_code or req.subject.code
+                    parts.append(
+                        f"<b>{req.subject.name}</b> ({short_lbl})<br/>{req.teacher.name}<br/>({room_name})"
+                    )
+                row.append(Paragraph("<br/>---<br/>".join(parts), cell_style))
             else:
                 row.append(Paragraph("Free", cell_style))
         data.append(row)
 
-    table = Table(data, colWidths=[65] + [82] * len(time_slots))
-    style = TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('BACKGROUND', (0, 0), (-1, 0), colors.whitesmoke),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-        ('TOPPADDING', (0, 0), (-1, -1), 8),
-    ])
-    
+    # Total width = 792 - 48 = 744pt -> 64 + 8*85 = 744pt
+    table = Table(data, colWidths=[64] + [85] * len(time_slots))
+    style = TableStyle(
+        [
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f4c75")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ]
+    )
+
     for row_idx, row_data in enumerate(data):
         for col_idx, cell_value in enumerate(row_data):
-            if hasattr(cell_value, 'text') and "LUNCH" in cell_value.text:
-                style.add('BACKGROUND', (col_idx, row_idx), (col_idx, row_idx), colors.lightsalmon)
+            if hasattr(cell_value, "text") and "LUNCH" in cell_value.text:
+                style.add(
+                    "BACKGROUND",
+                    (col_idx, row_idx),
+                    (col_idx, row_idx),
+                    colors.HexColor("#fff3cd"),
+                )
 
     table.setStyle(style)
     elements.append(table)
     doc.build(elements)
     return response
+
+
+# --- Faculty / Coordinator Admin Management Panel ---
+
+@teacher_required
+def admin_panel(request):
+    tab = request.GET.get("tab", "overview")
+    settings_obj = ScheduleSettings.get_solo()
+
+    if request.method == "POST":
+        action = request.POST.get("action")
+
+        if action == "save_settings":
+            settings_obj.session_name = (
+                request.POST.get("session_name") or settings_obj.session_name
+            ).strip()
+            settings_obj.include_saturday = request.POST.get("include_saturday") == "on"
+            settings_obj.max_labs_per_day = max(
+                1, int(request.POST.get("max_labs_per_day") or 1)
+            )
+            settings_obj.save()
+            messages.success(request, "Schedule settings updated.")
+            return redirect("/admin-panel/?tab=overview")
+
+        if action == "generate_all":
+            res = solve_global_timetable()
+            if res.success:
+                messages.success(request, res.message)
+            else:
+                messages.error(request, res.message)
+                for diag in res.diagnostics:
+                    messages.error(request, diag)
+            return redirect("/admin-panel/?tab=audit")
+
+        if action == "load_default_mappings":
+            from seed_data import seed_recommended_mappings
+
+            created = seed_recommended_mappings()
+            messages.success(
+                request,
+                f"Loaded recommended faculty-subject mappings across 16 CSE & CSD batches ({created} new mappings). Click 'Generate Timetable' to publish.",
+            )
+            return redirect("/admin-panel/?tab=assignments")
+
+        if action == "view_section":
+            request.session["program"] = "B.Tech"
+            request.session["branch"] = request.POST.get("branch")
+            request.session["semester"] = int(request.POST.get("semester"))
+            request.session["section"] = request.POST.get("section")
+            return redirect("timetable_view")
+
+    # Filters for subjects & assignments tabs
+    filter_branch = request.GET.get("branch", "")
+    filter_sem = request.GET.get("semester", "")
+    filter_sec = request.GET.get("section", "")
+
+    teachers = Teacher.objects.all().order_by("department", "name")
+    rooms = Room.objects.all().order_by("room_type", "room_name")
+    branches = Branch.objects.all().order_by("name")
+
+    subjects_qs = Subject.objects.select_related("branch", "preferred_room").all()
+    if filter_branch:
+        subjects_qs = subjects_qs.filter(branch__name=filter_branch)
+    if filter_sem:
+        subjects_qs = subjects_qs.filter(semester_id=int(filter_sem))
+
+    assignments_qs = TimetableEntry.objects.select_related(
+        "subject", "teacher", "room"
+    ).all()
+    if filter_branch:
+        assignments_qs = assignments_qs.filter(branch=filter_branch)
+    if filter_sem:
+        assignments_qs = assignments_qs.filter(semester=int(filter_sem))
+    if filter_sec:
+        assignments_qs = assignments_qs.filter(section=filter_sec)
+
+    audit = audit_schedule()
+
+    # Workload summary per teacher
+    teacher_loads = defaultdict(int)
+    for entry in TimetableEntry.objects.select_related("subject"):
+        teacher_loads[entry.teacher_id] += entry.effective_hours
+    teacher_workload = [
+        {"teacher": t, "hours": teacher_loads.get(t.id, 0)} for t in teachers
+    ]
+
+    # Active generated sections
+    generated_sections = (
+        ScheduleSlot.objects.values(
+            "requirement__branch", "requirement__semester", "requirement__section"
+        )
+        .distinct()
+        .order_by("requirement__branch", "requirement__semester", "requirement__section")
+    )
+
+    return render(
+        request,
+        "accounts/admin_panel.html",
+        {
+            "tab": tab,
+            "settings_obj": settings_obj,
+            "teachers": teachers,
+            "rooms": rooms,
+            "branches": branches,
+            "subjects": subjects_qs.order_by("branch__name", "semester_id", "type", "code"),
+            "assignments": assignments_qs.order_by(
+                "branch", "semester", "section", "subject__type", "subject__code"
+            ),
+            "audit": audit,
+            "teacher_workload": teacher_workload,
+            "generated_sections": generated_sections,
+            "all_semesters": [1, 2, 3, 4, 5, 6, 7, 8],
+            "teaching_slots": TEACHING_SLOTS,
+            "active_days": get_active_days(),
+            "filter_branch": filter_branch,
+            "filter_sem": filter_sem,
+            "filter_sec": filter_sec,
+            "stats": {
+                "teachers": teachers.count(),
+                "rooms": rooms.count(),
+                "subjects": Subject.objects.count(),
+                "assignments": TimetableEntry.objects.count(),
+                "slots": ScheduleSlot.objects.count(),
+                "batches": TimetableEntry.objects.values(
+                    "branch", "semester", "section"
+                )
+                .distinct()
+                .count(),
+            },
+        },
+    )
+
+
+@teacher_required
+def admin_teacher_save(request):
+    if request.method == "POST":
+        pk = request.POST.get("teacher_id")
+        name = (request.POST.get("name") or "").strip()
+        designation = (request.POST.get("designation") or "").strip() or None
+        department = (request.POST.get("department") or "").strip() or None
+        phone = (request.POST.get("phone") or "").strip() or None
+        email = (request.POST.get("email") or "").strip() or None
+        max_hours = max(1, int(request.POST.get("max_hours_per_day") or 5))
+        raw_unavail = (request.POST.get("unavailable_slots") or "").strip()
+        unavail_list = [
+            line.strip() for line in raw_unavail.splitlines() if "|" in line.strip()
+        ]
+
+        if not name:
+            messages.error(request, "Faculty name is required.")
+        elif pk:
+            t = get_object_or_404(Teacher, pk=pk)
+            t.name = name
+            t.designation = designation
+            t.department = department
+            t.phone = phone
+            t.email = email
+            t.max_hours_per_day = max_hours
+            t.unavailable_slots = unavail_list
+            t.save()
+            messages.success(request, f"Updated faculty '{name}'.")
+        else:
+            Teacher.objects.create(
+                name=name,
+                designation=designation,
+                department=department,
+                phone=phone,
+                email=email,
+                max_hours_per_day=max_hours,
+                unavailable_slots=unavail_list,
+            )
+            messages.success(request, f"Added faculty '{name}'.")
+    return redirect("/admin-panel/?tab=teachers")
+
+
+@teacher_required
+def admin_teacher_delete(request, pk):
+    if request.method == "POST":
+        t = get_object_or_404(Teacher, pk=pk)
+        name = t.name
+        t.delete()
+        messages.success(request, f"Deleted faculty '{name}' and associated mappings.")
+    return redirect("/admin-panel/?tab=teachers")
+
+
+@teacher_required
+def admin_room_save(request):
+    if request.method == "POST":
+        pk = request.POST.get("room_id")
+        room_name = (request.POST.get("room_name") or "").strip()
+        room_type = request.POST.get("room_type") or "THEORY"
+        capacity = max(1, int(request.POST.get("capacity") or 60))
+
+        if not room_name:
+            messages.error(request, "Room name is required.")
+        else:
+            try:
+                if pk:
+                    r = get_object_or_404(Room, pk=pk)
+                    r.room_name = room_name
+                    r.room_type = room_type
+                    r.capacity = capacity
+                    r.save()
+                    messages.success(request, f"Updated room '{room_name}'.")
+                else:
+                    Room.objects.create(
+                        room_name=room_name, room_type=room_type, capacity=capacity
+                    )
+                    messages.success(request, f"Added room '{room_name}'.")
+            except IntegrityError:
+                messages.error(request, f"Room '{room_name}' already exists.")
+    return redirect("/admin-panel/?tab=rooms")
+
+
+@teacher_required
+def admin_room_delete(request, pk):
+    if request.method == "POST":
+        r = get_object_or_404(Room, pk=pk)
+        rname = r.room_name
+        r.delete()
+        messages.success(request, f"Deleted room '{rname}'.")
+    return redirect("/admin-panel/?tab=rooms")
+
+
+@teacher_required
+def admin_subject_save(request):
+    if request.method == "POST":
+        pk = request.POST.get("subject_id")
+        branch_id = request.POST.get("branch_id")
+        semester_id = int(request.POST.get("semester_id") or 1)
+        code = (request.POST.get("code") or "").strip()
+        name = (request.POST.get("name") or "").strip()
+        short_code = (request.POST.get("short_code") or "").strip()
+        stype = request.POST.get("type") or "THEORY"
+        weekly_lectures = max(1, int(request.POST.get("weekly_lectures") or 3))
+        pref_room_id = request.POST.get("preferred_room_id") or None
+
+        if not (code and name and branch_id):
+            messages.error(request, "Department, Subject Code, and Name are required.")
+        else:
+            defaults = {
+                "branch_id": branch_id,
+                "semester_id": semester_id,
+                "code": code,
+                "name": name,
+                "short_code": short_code,
+                "type": stype,
+                "weekly_lectures": weekly_lectures,
+                "preferred_room_id": pref_room_id,
+            }
+            if pk:
+                Subject.objects.filter(pk=pk).update(**defaults)
+                messages.success(request, f"Updated subject '{name}'.")
+            else:
+                Subject.objects.create(**defaults)
+                messages.success(request, f"Added subject '{name}'.")
+    return redirect("/admin-panel/?tab=subjects")
+
+
+@teacher_required
+def admin_subject_delete(request, pk):
+    if request.method == "POST":
+        s = get_object_or_404(Subject, pk=pk)
+        sname = s.name
+        s.delete()
+        messages.success(request, f"Deleted subject '{sname}'.")
+    return redirect("/admin-panel/?tab=subjects")
+
+
+@teacher_required
+def admin_assignment_save(request):
+    if request.method == "POST":
+        pk = request.POST.get("assignment_id")
+        branch = request.POST.get("branch")
+        semester = int(request.POST.get("semester") or 1)
+        section = (request.POST.get("section") or "A").strip().upper()
+        subject_id = request.POST.get("subject_id")
+        teacher_id = request.POST.get("teacher_id")
+        room_id = request.POST.get("room_id") or None
+        batch = request.POST.get("batch") or "ALL"
+        weekly_hours = request.POST.get("weekly_hours")
+        weekly_hours_val = int(weekly_hours) if weekly_hours else None
+
+        if not all([branch, subject_id, teacher_id]):
+            messages.error(request, "Department, Subject, and Faculty are required.")
+        else:
+            subj = get_object_or_404(Subject, pk=subject_id)
+            rm = get_object_or_404(Room, pk=room_id) if room_id else None
+            if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
+                messages.error(
+                    request,
+                    f"Room type mismatch: {subj.name} ({subj.type}) cannot be assigned to {rm.room_name} ({rm.room_type}).",
+                )
+            elif pk:
+                entry = get_object_or_404(TimetableEntry, pk=pk)
+                entry.branch = branch
+                entry.semester = semester
+                entry.section = section
+                entry.subject = subj
+                entry.teacher_id = teacher_id
+                entry.room = rm
+                entry.batch = batch
+                entry.weekly_hours = weekly_hours_val
+                entry.save()
+                messages.success(request, f"Updated mapping for {branch}-{semester}{section}.")
+            else:
+                TimetableEntry.objects.update_or_create(
+                    branch=branch,
+                    semester=semester,
+                    section=section,
+                    subject=subj,
+                    batch=batch,
+                    defaults={
+                        "teacher_id": teacher_id,
+                        "room": rm,
+                        "weekly_hours": weekly_hours_val,
+                    },
+                )
+                messages.success(request, f"Saved mapping for {branch}-{semester}{section}.")
+    return redirect("/admin-panel/?tab=assignments")
+
+
+@teacher_required
+def admin_assignment_delete(request, pk):
+    if request.method == "POST":
+        TimetableEntry.objects.filter(pk=pk).delete()
+        messages.success(request, "Deleted assignment mapping.")
+    return redirect("/admin-panel/?tab=assignments")
