@@ -15,6 +15,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
 from .models import (
     Branch,
+    BranchSemesterAssignment,
     Program,
     Room,
     ScheduleSettings,
@@ -23,6 +24,7 @@ from .models import (
     Teacher,
     TimetableEntry,
 )
+from .sync import sync_branch_semester_to_sections
 from .solver import (
     DISPLAY_SLOTS,
     LUNCH_SLOT,
@@ -110,11 +112,13 @@ def teacher_logout(request):
 
 
 def program_select(request):
+    can_manage = is_teacher_user(request.user) and request.session.get("role") == "teacher"
+
     if request.method == "POST":
         program = request.POST.get("program") or "B.Tech"
         branch = request.POST.get("branch")
         semester = request.POST.get("semester")
-        section = request.POST.get("section")
+        section = request.POST.get("section") or ("A" if can_manage else None)
 
         if branch and semester and section:
             request.session["program"] = program
@@ -125,7 +129,7 @@ def program_select(request):
             if request.POST.get("action") == "view_history":
                 return redirect("timetable_view")
 
-            if is_teacher_user(request.user) and request.session.get("role") == "teacher":
+            if can_manage:
                 return redirect("teacher_input")
             return redirect("timetable_view")
 
@@ -156,7 +160,6 @@ def program_select(request):
     sections = sorted(
         set(TimetableEntry.objects.values_list("section", flat=True)) | {"A", "B"}
     )
-    can_manage = is_teacher_user(request.user) and request.session.get("role") == "teacher"
 
     return render(
         request,
@@ -173,16 +176,17 @@ def program_select(request):
     )
 
 
-# --- Teacher Input Section ---
+# --- Teacher Input Section (Single Input Per Branch & Semester) ---
 
 @teacher_required
 def teacher_input(request):
     semester = request.session.get("semester")
-    section = request.session.get("section")
     branch = request.session.get("branch")
+    if not request.session.get("section"):
+        request.session["section"] = "A"
 
-    if not all([semester, section, branch]):
-        messages.error(request, "Please select Department, Semester, and Section first.")
+    if not all([semester, branch]):
+        messages.error(request, "Please select Department and Semester first.")
         return redirect("program_select")
 
     semester = int(semester)
@@ -203,7 +207,6 @@ def teacher_input(request):
             teacher_id = request.POST.get("teacher_id")
             lab_instructor_id = request.POST.get("lab_instructor_id") or None
             room_id = request.POST.get("room_id") or None
-            batch = request.POST.get("batch") or "ALL"
             duration = int(request.POST.get("duration") or 1)
 
             if subject_id and teacher_id:
@@ -216,57 +219,55 @@ def teacher_input(request):
                         f"Room type mismatch: {subj.name} ({subj.type}) cannot be pinned to {rm.room_name} ({rm.room_type}).",
                     )
                 else:
-                    TimetableEntry.objects.update_or_create(
+                    BranchSemesterAssignment.objects.update_or_create(
                         branch=branch,
                         semester=semester,
-                        section=section,
                         subject=subj,
-                        batch=batch,
                         defaults={
                             "teacher_id": teacher_id,
-                            "lab_instructor_id": lab_instructor_id if subj.type == "LAB" else None,
+                            "lab_instructor_id": lab_instructor_id if (subj.type == "LAB" or subj.is_nec) else None,
                             "room": rm,
                             "weekly_hours": duration,
                         },
                     )
+                    sync_branch_semester_to_sections(branch=branch, semester=semester)
                     messages.success(
                         request,
-                        f"Saved {subj.name} ({duration} hrs/week) for {branch}-{semester}{section}.",
+                        f"Saved {subj.name} ({duration} hrs/wk) for {branch} Sem {semester} and auto-synced to Section A & Section B.",
                     )
                 return redirect("teacher_input")
 
         elif action == "delete_entry":
             entry_id = request.POST.get("entry_id")
-            TimetableEntry.objects.filter(
-                pk=entry_id, branch=branch, semester=semester, section=section
+            BranchSemesterAssignment.objects.filter(
+                pk=entry_id, branch=branch, semester=semester
             ).delete()
+            sync_branch_semester_to_sections(branch=branch, semester=semester)
             ScheduleSlot.objects.filter(
-                requirement_id=entry_id
+                requirement__branch=branch, requirement__semester=semester
             ).delete()
-            messages.success(request, "Removed subject assignment.")
+            messages.success(request, "Removed subject assignment from both Section A and Section B.")
             return redirect("teacher_input")
 
         elif action == "reset":
-            TimetableEntry.objects.filter(
-                semester=semester, section=section, branch=branch
-            ).delete()
+            BranchSemesterAssignment.objects.filter(semester=semester, branch=branch).delete()
+            TimetableEntry.objects.filter(semester=semester, branch=branch).delete()
             ScheduleSlot.objects.filter(
                 requirement__semester=semester,
-                requirement__section=section,
                 requirement__branch=branch,
             ).delete()
-            messages.success(request, "Requirements and timetable cleared for this section.")
+            messages.success(request, f"Cleared all inputs and timetables for {branch} Sem {semester} (Sections A & B).")
             return redirect("teacher_input")
 
         elif action == "generate":
-            if not TimetableEntry.objects.filter(
-                semester=semester, section=section, branch=branch
-            ).exists():
+            sync_branch_semester_to_sections(branch=branch, semester=semester)
+            if not TimetableEntry.objects.filter(semester=semester, branch=branch).exists():
                 messages.error(request, "Please add subjects first!")
             else:
                 return redirect("generate_timetable")
 
         elif action == "generate_global":
+            sync_branch_semester_to_sections()
             res = solve_global_timetable()
             if res.success:
                 messages.success(request, res.message)
@@ -277,7 +278,7 @@ def teacher_input(request):
             return redirect("teacher_input")
 
     entries = (
-        TimetableEntry.objects.filter(semester=semester, section=section, branch=branch)
+        BranchSemesterAssignment.objects.filter(semester=semester, branch=branch)
         .select_related("subject", "teacher", "lab_instructor", "room")
         .order_by("subject__type", "subject__code")
     )
@@ -292,7 +293,6 @@ def teacher_input(request):
             "entries": entries,
             "semester": semester,
             "branch": branch,
-            "section": section,
         },
     )
 
@@ -335,8 +335,15 @@ def generate_timetable(request):
 # --- Read-Only Timetable Output & PDF Views ---
 
 def timetable_view(request):
+    if request.GET.get("section") in ("A", "B"):
+        request.session["section"] = request.GET["section"]
+    if request.GET.get("branch"):
+        request.session["branch"] = request.GET["branch"]
+    if request.GET.get("semester"):
+        request.session["semester"] = int(request.GET["semester"])
+
     sem = request.session.get("semester")
-    sec = request.session.get("section")
+    sec = request.session.get("section") or "A"
     br = request.session.get("branch")
 
     if not all([sem, sec, br]):
@@ -628,19 +635,17 @@ def admin_panel(request):
     if filter_sem:
         subjects_qs = subjects_qs.filter(semester_id=int(filter_sem))
 
-    assignments_qs = TimetableEntry.objects.select_related(
+    assignments_qs = BranchSemesterAssignment.objects.select_related(
         "subject", "teacher", "lab_instructor", "room"
     ).all()
     if filter_branch:
         assignments_qs = assignments_qs.filter(branch=filter_branch)
     if filter_sem:
         assignments_qs = assignments_qs.filter(semester=int(filter_sem))
-    if filter_sec:
-        assignments_qs = assignments_qs.filter(section=filter_sec)
 
     audit = audit_schedule()
 
-    # Workload summary per teacher
+    # Workload summary per teacher (across synced A & B entries)
     teacher_loads = defaultdict(int)
     for entry in TimetableEntry.objects.select_related("subject", "teacher", "lab_instructor"):
         teacher_loads[entry.effective_teacher_id] += entry.effective_hours
@@ -675,7 +680,7 @@ def admin_panel(request):
             "branches": branches,
             "subjects": subjects_qs.order_by("branch__name", "semester_id", "type", "code"),
             "assignments": assignments_qs.order_by(
-                "branch", "semester", "section", "subject__type", "subject__code"
+                "branch", "semester", "subject__type", "subject__code"
             ),
             "audit": audit,
             "teacher_workload": teacher_workload,
@@ -690,7 +695,7 @@ def admin_panel(request):
                 "teachers": teachers.count(),
                 "rooms": rooms.count(),
                 "subjects": Subject.objects.count(),
-                "assignments": TimetableEntry.objects.count(),
+                "assignments": BranchSemesterAssignment.objects.count(),
                 "slots": ScheduleSlot.objects.count(),
                 "batches": TimetableEntry.objects.values(
                     "branch", "semester", "section"
@@ -804,6 +809,8 @@ def admin_subject_save(request):
         short_code = (request.POST.get("short_code") or "").strip()
         stype = request.POST.get("type") or "THEORY"
         weekly_lectures = max(1, int(request.POST.get("weekly_lectures") or 3))
+        default_dur = 2 if stype == "LAB" else 1
+        session_duration = max(1, int(request.POST.get("session_duration") or default_dur))
         is_nec = request.POST.get("is_nec") == "on"
         pref_room_id = request.POST.get("preferred_room_id") or None
 
@@ -818,6 +825,7 @@ def admin_subject_save(request):
                 "short_code": short_code,
                 "type": stype,
                 "weekly_lectures": weekly_lectures,
+                "session_duration": session_duration,
                 "is_nec": is_nec,
                 "preferred_room_id": pref_room_id,
             }
@@ -846,12 +854,10 @@ def admin_assignment_save(request):
         pk = request.POST.get("assignment_id")
         branch = request.POST.get("branch")
         semester = int(request.POST.get("semester") or 1)
-        section = (request.POST.get("section") or "A").strip().upper()
         subject_id = request.POST.get("subject_id")
         teacher_id = request.POST.get("teacher_id")
         lab_instructor_id = request.POST.get("lab_instructor_id") or None
         room_id = request.POST.get("room_id") or None
-        batch = request.POST.get("batch") or "ALL"
         weekly_hours = request.POST.get("weekly_hours")
         weekly_hours_val = int(weekly_hours) if weekly_hours else None
 
@@ -860,32 +866,32 @@ def admin_assignment_save(request):
         else:
             subj = get_object_or_404(Subject, pk=subject_id)
             rm = get_object_or_404(Room, pk=room_id) if room_id else None
-            eff_lab_inst = lab_instructor_id if subj.type == "LAB" else None
+            eff_lab_inst = lab_instructor_id if (subj.type == "LAB" or subj.is_nec) else None
             if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
                 messages.error(
                     request,
                     f"Room type mismatch: {subj.name} ({subj.type}) cannot be assigned to {rm.room_name} ({rm.room_type}).",
                 )
             elif pk:
-                entry = get_object_or_404(TimetableEntry, pk=pk)
-                entry.branch = branch
-                entry.semester = semester
-                entry.section = section
-                entry.subject = subj
-                entry.teacher_id = teacher_id
-                entry.lab_instructor_id = eff_lab_inst
-                entry.room = rm
-                entry.batch = batch
-                entry.weekly_hours = weekly_hours_val
-                entry.save()
-                messages.success(request, f"Updated mapping for {branch}-{semester}{section}.")
+                bsa = get_object_or_404(BranchSemesterAssignment, pk=pk)
+                bsa.branch = branch
+                bsa.semester = semester
+                bsa.subject = subj
+                bsa.teacher_id = teacher_id
+                bsa.lab_instructor_id = eff_lab_inst
+                bsa.room = rm
+                bsa.weekly_hours = weekly_hours_val
+                bsa.save()
+                sync_branch_semester_to_sections(branch=branch, semester=semester)
+                messages.success(
+                    request,
+                    f"Updated {branch} Sem {semester} mapping and auto-synced to Sections A & B.",
+                )
             else:
-                TimetableEntry.objects.update_or_create(
+                BranchSemesterAssignment.objects.update_or_create(
                     branch=branch,
                     semester=semester,
-                    section=section,
                     subject=subj,
-                    batch=batch,
                     defaults={
                         "teacher_id": teacher_id,
                         "lab_instructor_id": eff_lab_inst,
@@ -893,13 +899,24 @@ def admin_assignment_save(request):
                         "weekly_hours": weekly_hours_val,
                     },
                 )
-                messages.success(request, f"Saved mapping for {branch}-{semester}{section}.")
+                sync_branch_semester_to_sections(branch=branch, semester=semester)
+                messages.success(
+                    request,
+                    f"Saved {branch} Sem {semester} mapping and auto-synced to Sections A & B.",
+                )
     return redirect("/admin-panel/?tab=assignments")
 
 
 @teacher_required
 def admin_assignment_delete(request, pk):
     if request.method == "POST":
-        TimetableEntry.objects.filter(pk=pk).delete()
-        messages.success(request, "Deleted assignment mapping.")
+        bsa = BranchSemesterAssignment.objects.filter(pk=pk).first()
+        if bsa:
+            br, sem = bsa.branch, bsa.semester
+            bsa.delete()
+            sync_branch_semester_to_sections(branch=br, semester=sem)
+            ScheduleSlot.objects.filter(
+                requirement__branch=br, requirement__semester=sem
+            ).delete()
+        messages.success(request, "Deleted mapping from both Section A and Section B.")
     return redirect("/admin-panel/?tab=assignments")

@@ -336,6 +336,13 @@
                     </div>
                     <div class="field"><label>Weekly Hours</label><input type="number" name="weekly_lectures" id="s_hrs" min="1" max="8" value="3"></div>
                     <div class="field">
+                        <label>Session Block</label>
+                        <select name="session_duration" id="s_dur">
+                            <option value="1">1 Hour (Theory / Activity)</option>
+                            <option value="2">2 Consecutive Hours (Lab / Project / Workshop)</option>
+                        </select>
+                    </div>
+                    <div class="field">
                         <label>Preferred Room (Optional)</label>
                         <select name="preferred_room_id" id="s_pref">
                             <option value="">None</option>
@@ -377,7 +384,7 @@
             </form>
             <div class="admin-table-wrap">
                 <table class="admin-table">
-                    <thead><tr><th>Dept</th><th>Sem</th><th>Code</th><th>Short</th><th>Subject</th><th>Type</th><th>NEC</th><th>Hrs/Wk</th><th>Preferred Room</th><th>Actions</th></tr></thead>
+                    <thead><tr><th>Dept</th><th>Sem</th><th>Code</th><th>Short</th><th>Subject</th><th>Type</th><th>Block</th><th>NEC</th><th>Hrs/Wk</th><th>Preferred Room</th><th>Actions</th></tr></thead>
                     <tbody>
                         {% for s in subjects %}
                         <tr>
@@ -387,12 +394,13 @@
                             <td>{{ s.short_code }}</td>
                             <td>{{ s.name }}</td>
                             <td>{{ s.type }}</td>
+                            <td>{{ s.session_duration }} hr</td>
                             <td>{% if s.is_nec %}Yes{% else %}-{% endif %}</td>
                             <td>{{ s.weekly_lectures }}</td>
                             <td>{{ s.preferred_room.room_name|default:"-" }}</td>
                             <td>
                                 <button type="button" class="mini-btn mini-edit"
-                                    onclick="editSubject('{{ s.id }}', '{{ s.branch_id }}', '{{ s.semester_id }}', '{{ s.code|escapejs }}', '{{ s.short_code|escapejs }}', '{{ s.name|escapejs }}', '{{ s.type }}', '{{ s.weekly_lectures }}', '{{ s.preferred_room_id|default:'' }}', {{ s.is_nec|yesno:'true,false' }})">Edit</button>
+                                    onclick="editSubject('{{ s.id }}', '{{ s.branch_id }}', '{{ s.semester_id }}', '{{ s.code|escapejs }}', '{{ s.short_code|escapejs }}', '{{ s.name|escapejs }}', '{{ s.type }}', '{{ s.weekly_lectures }}', '{{ s.session_duration }}', '{{ s.preferred_room_id|default:'' }}', {{ s.is_nec|yesno:'true,false' }})">Edit</button>
                                 <form method="post" action="{% url 'admin_subject_delete' s.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete subject {{ s.name|escapejs }}?');">
                                     {% csrf_token %}
                                     <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -409,11 +417,14 @@
         {% if tab == 'assignments' %}
         <div class="panel-card">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
-                <h3 style="margin-bottom:0;">Add / Edit Faculty-to-Subject-Section Mapping</h3>
+                <div>
+                    <h3 style="margin-bottom:4px;">Single Input Per Branch &amp; Semester</h3>
+                    <small style="color:#607d8b;">Enter once per (Branch, Semester) — automatically synced to both Section A and Section B.</small>
+                </div>
                 <form method="post" action="{% url 'admin_panel' %}" style="display:inline; padding:0;">
                     {% csrf_token %}
                     <input type="hidden" name="action" value="load_default_mappings">
-                    <button type="submit" class="btn-pill blue">Load Recommended 16-Batch Mappings</button>
+                    <button type="submit" class="btn-pill blue">Load Recommended 8 Branch-Sem Mappings</button>
                 </form>
             </div>
             <form method="post" action="{% url 'admin_assignment_save' %}" style="padding:0;">
@@ -433,28 +444,21 @@
                         </select>
                     </div>
                     <div class="field">
-                        <label>Section</label>
-                        <select name="section" id="a_sec">
-                            <option value="A">Section A</option>
-                            <option value="B">Section B</option>
-                        </select>
-                    </div>
-                    <div class="field">
                         <label>Subject</label>
                         <select name="subject_id" id="a_subj" required>
                             {% for s in subjects %}
-                                <option value="{{ s.id }}">{{ s.branch.name|default:"GEN" }}-S{{ s.semester_id }} | {{ s.code }} {{ s.name }} ({{ s.type }})</option>
+                                <option value="{{ s.id }}">{{ s.branch.name|default:"GEN" }}-S{{ s.semester_id }} | {{ s.code }} {{ s.name }} ({{ s.type }}, {{ s.session_duration }}h)</option>
                             {% endfor %}
                         </select>
                     </div>
                     <div class="field">
-                        <label>Primary Faculty</label>
+                        <label>Primary Faculty (Sec A &amp; B)</label>
                         <select name="teacher_id" id="a_teacher" required>
                             {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
                         </select>
                     </div>
                     <div class="field">
-                        <label>Lab Instructor / Asst (Optional)</label>
+                        <label>Sec B Co-Instructor / Lab Asst (Optional)</label>
                         <select name="lab_instructor_id" id="a_lab_inst">
                             <option value="">Same as Primary Faculty</option>
                             {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
@@ -469,15 +473,7 @@
                     </div>
                     <div class="field"><label>Hours / Week</label><input type="number" name="weekly_hours" id="a_hrs" min="1" max="8" placeholder="Default"></div>
                     <div class="field">
-                        <label>Batch</label>
-                        <select name="batch" id="a_batch">
-                            <option value="ALL">ALL</option>
-                            <option value="A">Batch A</option>
-                            <option value="B">Batch B</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <button type="submit" class="btn-pill green">Save Mapping</button>
+                        <button type="submit" class="btn-pill green">Save &amp; Sync A &amp; B</button>
                     </div>
                 </div>
             </form>
@@ -494,29 +490,25 @@
                     <option value="">All Sems</option>
                     {% for sem in all_semesters %}<option value="{{ sem }}" {% if filter_sem == sem|stringformat:"s" %}selected{% endif %}>Sem {{ sem }}</option>{% endfor %}
                 </select>
-                <select name="section">
-                    <option value="">All Sections</option>
-                    <option value="A" {% if filter_sec == "A" %}selected{% endif %}>Sec A</option>
-                    <option value="B" {% if filter_sec == "B" %}selected{% endif %}>Sec B</option>
-                </select>
                 <button type="submit" class="btn-pill blue">Filter</button>
             </form>
             <div class="admin-table-wrap">
                 <table class="admin-table">
-                    <thead><tr><th>Batch</th><th>Subject</th><th>Type</th><th>Faculty (Effective)</th><th>Room</th><th>Hrs</th><th>Sub-Batch</th><th>Actions</th></tr></thead>
+                    <thead><tr><th>Branch-Sem</th><th>Subject</th><th>Type</th><th>Block</th><th>Primary Faculty</th><th>Sec B Co-Inst</th><th>Room</th><th>Hrs/Wk</th><th>Actions</th></tr></thead>
                     <tbody>
                         {% for a in assignments %}
                         <tr>
-                            <td><strong>{{ a.branch }}-{{ a.semester }}{{ a.section }}</strong></td>
+                            <td><strong>{{ a.branch }} Sem {{ a.semester }}</strong><br><small style="color:#27ae60;">Sec A &amp; B</small></td>
                             <td>{{ a.subject.code }} — {{ a.subject.name }}</td>
                             <td>{{ a.subject.type }}</td>
-                            <td>{{ a.effective_teacher.name }}{% if a.lab_instructor %} <small>(Lab Asst)</small>{% endif %}</td>
+                            <td>{{ a.subject.session_duration }} hr</td>
+                            <td>{{ a.teacher.name }}</td>
+                            <td>{{ a.lab_instructor.name|default:"Shared" }}</td>
                             <td>{{ a.room.room_name|default:"Auto" }}</td>
                             <td>{{ a.effective_hours }}</td>
-                            <td>{{ a.batch }}</td>
                             <td>
                                 <button type="button" class="mini-btn mini-edit"
-                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.section }}', '{{ a.subject_id }}', '{{ a.teacher_id }}', '{{ a.lab_instructor_id|default:'' }}', '{{ a.room_id|default:'' }}', '{{ a.effective_hours }}', '{{ a.batch }}')">Edit</button>
+                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.subject_id }}', '{{ a.teacher_id }}', '{{ a.lab_instructor_id|default:'' }}', '{{ a.room_id|default:'' }}', '{{ a.effective_hours }}')">Edit</button>
                                 <form method="post" action="{% url 'admin_assignment_delete' a.id %}" style="display:inline; padding:0;">
                                     {% csrf_token %}
                                     <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -604,7 +596,7 @@
             document.getElementById('r_cap').value = cap;
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
-        function editSubject(id, brId, sem, code, shortCode, name, type, hrs, prefRoom, isNec) {
+        function editSubject(id, brId, sem, code, shortCode, name, type, hrs, dur, prefRoom, isNec) {
             document.getElementById('s_id').value = id;
             document.getElementById('s_branch').value = brId;
             document.getElementById('s_sem').value = sem;
@@ -613,21 +605,20 @@
             document.getElementById('s_name').value = name;
             document.getElementById('s_type').value = type;
             document.getElementById('s_hrs').value = hrs;
+            document.getElementById('s_dur').value = dur || 1;
             document.getElementById('s_pref').value = prefRoom;
             document.getElementById('s_nec').checked = Boolean(isNec);
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
-        function editAssignment(id, br, sem, sec, subjId, teacherId, labInstId, roomId, hrs, batch) {
+        function editAssignment(id, br, sem, subjId, teacherId, labInstId, roomId, hrs) {
             document.getElementById('a_id').value = id;
             document.getElementById('a_branch').value = br;
             document.getElementById('a_sem').value = sem;
-            document.getElementById('a_sec').value = sec;
             document.getElementById('a_subj').value = subjId;
             document.getElementById('a_teacher').value = teacherId;
             document.getElementById('a_lab_inst').value = labInstId;
             document.getElementById('a_room').value = roomId;
             document.getElementById('a_hrs').value = hrs;
-            document.getElementById('a_batch').value = batch;
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
     </script>

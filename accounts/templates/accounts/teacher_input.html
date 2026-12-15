@@ -69,10 +69,11 @@ tr:last-child td { border-bottom: none; }
 
     <div class="main-container">
         <div class="context-header">
-            <h2>Current Target: {{ branch }} | Semester: {{ semester }} | Section: {{ section }}</h2>
+            <h2>{{ branch }} | Semester {{ semester }} <span style="font-size:0.85rem; color:#dbe9f4;">(Single Input — Auto-Synced to Section A &amp; Section B)</span></h2>
             <div class="nav-pills">
-                <a href="{% url 'program_select' %}" class="nav-pill">Switch Batch</a>
-                <a href="{% url 'timetable_view' %}" class="nav-pill">View Schedule</a>
+                <a href="{% url 'program_select' %}" class="nav-pill">Switch Dept / Sem</a>
+                <a href="{% url 'timetable_view' %}?branch={{ branch }}&semester={{ semester }}&section=A" class="nav-pill">View Sec A</a>
+                <a href="{% url 'timetable_view' %}?branch={{ branch }}&semester={{ semester }}&section=B" class="nav-pill">View Sec B</a>
                 <a href="{% url 'admin_panel' %}" class="nav-pill green">Admin Panel</a>
             </div>
         </div>
@@ -98,7 +99,7 @@ tr:last-child td { border-bottom: none; }
                     </select>
                 </div>
                 <div class="select-card">
-                    <h3>Teacher</h3>
+                    <h3>Primary Teacher (Sec A &amp; B)</h3>
                     <select name="teacher_id" required>
                         <option value="">Select Teacher</option>
                         {% for t in teachers %}
@@ -107,7 +108,7 @@ tr:last-child td { border-bottom: none; }
                     </select>
                 </div>
                 <div class="select-card">
-                    <h3>Lab Instructor (Optional)</h3>
+                    <h3>Sec B Lab / NEC Co-Instructor (Optional)</h3>
                     <select name="lab_instructor_id">
                         <option value="">Same as Primary Teacher</option>
                         {% for t in teachers %}
@@ -128,36 +129,29 @@ tr:last-child td { border-bottom: none; }
                     <h3>Hours (per week)</h3>
                     <input type="number" name="duration" min="1" max="6" value="3" required>
                 </div>
-                <div class="select-card">
-                    <h3>Batch</h3>
-                    <select name="batch">
-                        <option value="ALL">All (Full Section)</option>
-                        <option value="A">Batch A</option>
-                        <option value="B">Batch B</option>
-                    </select>
-                </div>
             </div>
 
             <div class="button-group">
-                <button type="submit" name="action" value="add" class="btn add-btn">Save / Add Mapping</button>
-                <button type="submit" name="action" value="generate" class="btn generate-btn" formnovalidate>Generate Section Timetable</button>
+                <button type="submit" name="action" value="add" class="btn add-btn">Save &amp; Sync to Sec A &amp; B</button>
+                <button type="submit" name="action" value="generate" class="btn generate-btn" formnovalidate>Generate Sec A &amp; B Timetables</button>
                 <button type="submit" name="action" value="generate_global" class="btn global-btn" formnovalidate>Generate All 16 Batches (OR-Tools)</button>
-                <button type="submit" name="action" value="reset" class="btn reset-btn" formnovalidate>Reset Section</button>
+                <button type="submit" name="action" value="reset" class="btn reset-btn" formnovalidate>Reset Branch-Sem</button>
             </div>
         </form>
 
         <div class="subject-list">
-            <h2>Assigned Subjects ({{ entries|length }})</h2>
+            <h2>Assigned Subjects for {{ branch }} Sem {{ semester }} — Synced to Sections A &amp; B ({{ entries|length }})</h2>
             <div class="table-wrapper">
                 <table>
                     <tr>
                         <th>Code</th>
                         <th>Subject</th>
                         <th>Type</th>
-                        <th>Teacher</th>
+                        <th>Block</th>
+                        <th>Primary Teacher</th>
+                        <th>Sec B Co-Inst</th>
                         <th>Room</th>
                         <th>Hrs/Wk</th>
-                        <th>Batch</th>
                         <th>Action</th>
                     </tr>
                     {% for entry in entries %}
@@ -165,10 +159,11 @@ tr:last-child td { border-bottom: none; }
                         <td>{{ entry.subject.code }}</td>
                         <td>{{ entry.subject.name }}</td>
                         <td>{{ entry.subject.type }}</td>
-                        <td>{{ entry.effective_teacher.name }}{% if entry.lab_instructor %} (Lab Asst){% endif %}</td>
+                        <td>{{ entry.subject.session_duration }} hr</td>
+                        <td>{{ entry.teacher.name }}</td>
+                        <td>{{ entry.lab_instructor.name|default:"Shared" }}</td>
                         <td>{{ entry.room.room_name|default:"Auto (OR-Tools)" }}</td>
                         <td>{{ entry.effective_hours }}</td>
-                        <td>{{ entry.batch }}</td>
                         <td>
                             <form method="post" style="display:inline; padding:0;">
                                 {% csrf_token %}
@@ -179,7 +174,7 @@ tr:last-child td { border-bottom: none; }
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="8">No subjects assigned yet for {{ branch }}-{{ semester }}{{ section }}</td>
+                        <td colspan="9">No subjects assigned yet for {{ branch }} Semester {{ semester }}</td>
                     </tr>
                     {% endfor %}
                 </table>

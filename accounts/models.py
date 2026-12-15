@@ -77,6 +77,10 @@ class Subject(models.Model):
     short_code = models.CharField(max_length=30, blank=True, default="")
     type = models.CharField(max_length=20, choices=SUBJECT_TYPE_CHOICES)
     weekly_lectures = models.IntegerField(default=3)
+    session_duration = models.PositiveIntegerField(
+        default=1,
+        help_text="Hours per scheduled session: 1 for Theory/1-hr activities, 2 for Labs, Projects, and Workshops.",
+    )
     is_nec = models.BooleanField(
         default=False,
         help_text="Synchronized 1-hour NEC class held simultaneously across all branches of a year.",
@@ -130,7 +134,53 @@ class ScheduleSettings(models.Model):
         return f"{self.session_name} ({days_mode})"
 
 
-# --- PHASE 1: THE REQUIREMENT (Faculty-to-Subject-Section Mapping) ---
+# --- PHASE 1A: SINGLE INPUT PER (BRANCH, SEMESTER) ---
+class BranchSemesterAssignment(models.Model):
+    """
+    Canonical single-input requirement entered once per (branch, semester).
+    Automatically synced to both Section A and Section B TimetableEntry rows.
+    """
+
+    branch = models.CharField(max_length=50)
+    semester = models.IntegerField()
+    subject = models.ForeignKey(Subject, on_delete=models.CASCADE)
+    teacher = models.ForeignKey(Teacher, on_delete=models.CASCADE)
+    lab_instructor = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="branch_lab_assistants",
+        help_text="Optional Section B / co-instructor to prevent simultaneous lab or NEC teacher clashes.",
+    )
+    room = models.ForeignKey(
+        Room,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        help_text="Optional pinned room; leave blank for OR-Tools auto-assignment.",
+    )
+    weekly_hours = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Weekly hours override; defaults to Subject.weekly_lectures.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "branch_semester_assignment"
+        unique_together = [("branch", "semester", "subject")]
+        ordering = ["branch", "semester", "subject__type", "subject__code"]
+
+    @property
+    def effective_hours(self):
+        return self.weekly_hours if self.weekly_hours is not None else self.subject.weekly_lectures
+
+    def __str__(self):
+        return f"{self.branch}-Sem{self.semester} | {self.subject.short_code or self.subject.code} ({self.teacher.name})"
+
+
+# --- PHASE 1B: SECTION-LEVEL REQUIREMENTS (Auto-Synced for A & B) ---
 class TimetableEntry(models.Model):
     BATCH_CHOICES = [
         ("ALL", "All"),
@@ -182,14 +232,21 @@ class TimetableEntry(models.Model):
         return self.weekly_hours if self.weekly_hours is not None else self.subject.weekly_lectures
 
     @property
+    def session_block_hours(self):
+        """Returns 2 for Lab / Project / Workshop 2-hr contiguous blocks, else 1."""
+        if self.subject.type == "LAB":
+            return max(2, self.subject.session_duration)
+        return max(1, self.subject.session_duration)
+
+    @property
     def effective_teacher(self):
-        if self.subject.type == "LAB" and self.lab_instructor_id:
+        if self.lab_instructor_id and (self.subject.type == "LAB" or self.is_nec_entry):
             return self.lab_instructor
         return self.teacher
 
     @property
     def effective_teacher_id(self):
-        if self.subject.type == "LAB" and self.lab_instructor_id:
+        if self.lab_instructor_id and (self.subject.type == "LAB" or self.is_nec_entry):
             return self.lab_instructor_id
         return self.teacher_id
 

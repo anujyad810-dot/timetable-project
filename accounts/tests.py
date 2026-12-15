@@ -3,7 +3,15 @@ from collections import defaultdict
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from accounts.models import Room, ScheduleSettings, ScheduleSlot, Subject, Teacher, TimetableEntry
+from accounts.models import (
+    BranchSemesterAssignment,
+    Room,
+    ScheduleSettings,
+    ScheduleSlot,
+    Subject,
+    Teacher,
+    TimetableEntry,
+)
 from accounts.schedule_config import LUNCH_SLOT, TEACHING_SLOTS, get_year_for_semester
 from accounts.solver import (
     ScheduleValidationError,
@@ -50,6 +58,7 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(login_resp.status_code, 302)
 
         client.post(reverse("admin_panel"), {"action": "load_default_mappings"})
+        self.assertEqual(BranchSemesterAssignment.objects.count(), 96)
         self.assertEqual(TimetableEntry.objects.count(), 192)
         self.assertEqual(ScheduleSlot.objects.count(), 0)
 
@@ -120,6 +129,69 @@ class TimetableSystemTestCase(TestCase):
         ).select_related("assigned_room")
         self.assertTrue(dig_elec_slots.exists())
         self.assertTrue(all(s.assigned_room.room_name == "DCD-LAB" for s in dig_elec_slots))
+
+        # Verify 2-hour Project & Workshop blocks are contiguous in the same room
+        for code in ("15261109", "15252110", "CSE3-MWS", "29252110"):
+            proj_slots = ScheduleSlot.objects.filter(
+                requirement__subject__code=code
+            ).select_related("requirement", "assigned_room")
+            self.assertTrue(proj_slots.exists(), msg=f"Missing slots for {code}")
+            by_sec = defaultdict(list)
+            for s in proj_slots:
+                by_sec[s.requirement.section].append((s.day, TEACHING_SLOTS.index(s.time_slot), s.assigned_room_id))
+            for sec, items in by_sec.items():
+                self.assertEqual(len(items), 2)
+                self.assertEqual(items[0][0], items[1][0])  # Same day
+                self.assertEqual(items[0][2], items[1][2])  # Same room
+                idxs = sorted([items[0][1], items[1][1]])
+                self.assertEqual(idxs[1], idxs[0] + 1)
+
+    def test_single_input_csd_sem3_auto_syncs_and_sanitizes_corruption(self):
+        seed_all(reset=True, include_mappings=False)
+        client = Client()
+        client.post(reverse("teacher_login"), {"username": "teacher", "password": "mits@2026"})
+
+        # Teacher selects ONLY CSD + Sem 3 (no section entry needed)
+        client.post(
+            reverse("program_select"),
+            {"program": "B.Tech", "branch": "CSD", "semester": "3"},
+        )
+
+        # Enter 2 labs + 1 theory + 1 project ONCE via teacher_input
+        t1 = Teacher.objects.get(name="Dr. Gagandeep Kaur")
+        t2 = Teacher.objects.get(name="Dr. Nishant Jain")
+        t3 = Teacher.objects.get(name="Dr. Manojeet Roy")
+        s_th = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252102")
+        s_l1 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252106")
+        s_l2 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252107")
+        s_pr = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252110")
+
+        for subj, t, hrs in [(s_th, t1, 3), (s_l1, t1, 2), (s_l2, t2, 2), (s_pr, t3, 2)]:
+            client.post(
+                reverse("teacher_input"),
+                {"action": "add", "subject": subj.id, "teacher_id": t.id, "duration": hrs},
+            )
+
+        # Both Section A and Section B were populated automatically from the single input!
+        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3, section="A").count(), 4)
+        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3, section="B").count(), 4)
+
+        gen_resp = client.post(reverse("teacher_input"), {"action": "generate"}, follow=True)
+        self.assertEqual(gen_resp.status_code, 200)
+        self.assertTrue(ScheduleSlot.objects.filter(requirement__branch="CSD", requirement__semester=3, requirement__section="A").exists())
+        self.assertTrue(ScheduleSlot.objects.filter(requirement__branch="CSD", requirement__semester=3, requirement__section="B").exists())
+        audit_schedule(raise_on_error=True)
+
+        # Simulate DB corruption post-copy: delete 1 lab from Section B and verify plain-language error
+        TimetableEntry.objects.filter(
+            branch="CSD", semester=3, section="B", subject=s_l2
+        ).delete()
+        bad_res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=5.0)
+        self.assertFalse(bad_res.success)
+        self.assertTrue(
+            any("section b is missing" in d.lower() and s_l2.name.lower() in d.lower() for d in bad_res.diagnostics),
+            msg=f"Expected specific missing lab & section message, got: {bad_res.diagnostics}",
+        )
 
     def test_nec_config_rejects_duplicate_year_days_and_supports_custom_day(self):
         seed_all(reset=True, include_mappings=True)

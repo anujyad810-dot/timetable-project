@@ -1,13 +1,14 @@
 from django.contrib import admin
 from .models import (
-    Program,
     Branch,
-    Teacher,
+    BranchSemesterAssignment,
+    Program,
     Room,
-    Subject,
     ScheduleSettings,
-    TimetableEntry,
     ScheduleSlot,
+    Subject,
+    Teacher,
+    TimetableEntry,
 )
 
 admin.site.register(Program)
@@ -16,5 +17,6 @@ admin.site.register(Teacher)
 admin.site.register(Room)
 admin.site.register(Subject)
 admin.site.register(ScheduleSettings)
+admin.site.register(BranchSemesterAssignment)
 admin.site.register(TimetableEntry)
 admin.site.register(ScheduleSlot)

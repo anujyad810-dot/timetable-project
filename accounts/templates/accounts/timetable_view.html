@@ -84,6 +84,14 @@
                 <span class="badge">Semester {{ semester }}</span>
                 <span class="badge">Section {{ section }}</span>
             </h2>
+            <div style="margin-top:12px; display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+                <a href="?branch={{ branch }}&semester={{ semester }}&section=A"
+                   class="secondary-btn"
+                   style="padding:7px 18px; font-size:0.85rem; {% if section == 'A' %}background:#27ae60;{% endif %}">Section A</a>
+                <a href="?branch={{ branch }}&semester={{ semester }}&section=B"
+                   class="secondary-btn"
+                   style="padding:7px 18px; font-size:0.85rem; {% if section == 'B' %}background:#27ae60;{% endif %}">Section B</a>
+            </div>
         </div>
 
         {% if not has_slots %}

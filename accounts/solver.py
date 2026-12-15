@@ -169,9 +169,16 @@ def _validate_paired_labs(
             subjs_a = {e.subject_id: e.subject.name for e in labs_a}
             subjs_b = {e.subject_id: e.subject.name for e in labs_b}
             if set(subjs_a.keys()) != set(subjs_b.keys()):
+                missing_in_b = [name for sid, name in subjs_a.items() if sid not in subjs_b]
+                missing_in_a = [name for sid, name in subjs_b.items() if sid not in subjs_a]
+                details = []
+                if missing_in_b:
+                    details.append(f"Section {sec_b} is missing: {', '.join(missing_in_b)}")
+                if missing_in_a:
+                    details.append(f"Section {sec_a} is missing: {', '.join(missing_in_a)}")
                 errors.append(
-                    f"Paired-section lab mismatch in {br} Sem {sem}: Section {sec_a} and Section {sec_b} "
-                    f"have different lab subject sets ({list(subjs_a.values())} vs {list(subjs_b.values())})."
+                    f"Paired-section lab mismatch in {br} Sem {sem}: {'; '.join(details)}. "
+                    f"Both sections must share the same lab subjects."
                 )
                 continue
 
@@ -450,7 +457,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
     by_section = defaultdict(list)
     section_day_labs = defaultdict(set)
     section_day_busy = defaultdict(set)
-    lab_slots_by_req_day = defaultdict(list)
+    two_hour_slots_by_req_day = defaultdict(list)
 
     # For NEC & Paired-Lab audits
     nec_slots_by_year = defaultdict(list)
@@ -510,10 +517,12 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
         else:
             non_nec_by_year_day_slot[(yr, day, ts)].append(slot)
 
-        if req.subject.type == "LAB" and ts in TEACHING_SLOTS:
-            lab_slots_by_req_day[(req.id, day)].append(
+        if req.session_block_hours == 2 and ts in TEACHING_SLOTS:
+            two_hour_slots_by_req_day[(req.id, day)].append(
                 (TEACHING_SLOTS.index(ts), room.id if room else None)
             )
+
+        if req.subject.type == "LAB" and ts in TEACHING_SLOTS:
             if req.batch in ("ALL", "A"):
                 section_day_labs[(sec_key, "A", day)].add(req.id)
             if req.batch in ("ALL", "B"):
@@ -552,23 +561,23 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                     f"{br}-{sem}{sec} ({sub_batch}) clash on {day} {ts}: {desc}"
                 )
 
-    for (req_id, day), idx_rooms in lab_slots_by_req_day.items():
+    for (req_id, day), idx_rooms in two_hour_slots_by_req_day.items():
         indices = sorted(i for i, _ in idx_rooms)
         rooms_used = {r for _, r in idx_rooms}
         if len(indices) % 2 != 0:
             lab_continuity_violations.append(
-                f"Lab req #{req_id} on {day} does not have 2 contiguous slots."
+                f"2-hour block req #{req_id} on {day} does not have 2 contiguous slots."
             )
         elif len(rooms_used) > 1:
             lab_continuity_violations.append(
-                f"Lab req #{req_id} on {day} changed rooms mid-lab."
+                f"2-hour block req #{req_id} on {day} changed rooms mid-session."
             )
         else:
             for j in range(0, len(indices), 2):
                 p1, p2 = indices[j], indices[j + 1]
                 if p2 != p1 + 1 or p1 not in LAB_START_INDICES:
                     lab_continuity_violations.append(
-                        f"Lab req #{req_id} on {day} spans non-contiguous or lunch-crossing slots ({p1}, {p2})."
+                        f"2-hour block req #{req_id} on {day} spans non-contiguous or lunch-crossing slots ({p1}, {p2})."
                     )
 
     seen_daily_lab = set()
@@ -900,6 +909,11 @@ def solve_global_timetable(
     objective_terms = []
     entry_lookup = {e.id: e for e in entries}
 
+    # Variables for Stage 1 -> Stage 2 pool consistency:
+    # For 2-hr PROJECT_WORKSHOP blocks without a pinned room, split choice into y_th vs y_lb
+    # so the block stays within a single room pool (THEORY or LAB) across both consecutive hours.
+    y_pool_choice = {}  # (entry_id, d_idx, p_idx) -> (var_th, var_lb)
+
     for entry in entries:
         eff_teacher = entry.effective_teacher
         eff_tid = eff_teacher.id
@@ -947,13 +961,14 @@ def solve_global_timetable(
             total_pool_occ[(d_idx, s_idx)].append(var)
             continue
 
-        if entry.subject.type == "LAB":
-            num_lab_sessions = max(1, hours // 2)
+        if entry.session_block_hours == 2:
+            num_blocks = max(1, hours // 2)
+            is_lab_entry = entry.subject.type == "LAB"
             entry_vars = []
             for d_idx, day_name in enumerate(days):
                 day_vars = []
                 for p_idx in LAB_START_INDICES:
-                    # Hard NEC isolation: no lab for this year can overlap the year's NEC slot
+                    # Hard NEC isolation: no 2-hour block for this year can overlap the year's NEC slot
                     if yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and nec_slot_idx in (p_idx, p_idx + 1):
                         continue
 
@@ -978,6 +993,14 @@ def solve_global_timetable(
                     entry_vars.append(var)
                     day_vars.append(var)
 
+                    if not is_lab_entry and not pinned:
+                        v_th = model.NewBoolVar(f"yth_{entry.id}_{d_idx}_{p_idx}")
+                        v_lb = model.NewBoolVar(f"ylb_{entry.id}_{d_idx}_{p_idx}")
+                        model.Add(v_th + v_lb == var)
+                        y_pool_choice[(entry.id, d_idx, p_idx)] = (v_th, v_lb)
+                    else:
+                        v_th = v_lb = None
+
                     for s_occ in (p_idx, p_idx + 1):
                         teacher_occ[(eff_tid, d_idx, s_occ)].append(var)
                         teacher_day_occ[(eff_tid, d_idx)].append(var)
@@ -987,29 +1010,36 @@ def solve_global_timetable(
                             sec_batch_occ[(sec_key, "A", d_idx, s_occ)].append(var)
                         if entry.batch in ("ALL", "B"):
                             sec_batch_occ[(sec_key, "B", d_idx, s_occ)].append(var)
-                        lab_pool_occ[(d_idx, s_occ)].append(var)
+                        if is_lab_entry or (pinned and pinned.room_type == "LAB"):
+                            lab_pool_occ[(d_idx, s_occ)].append(var)
+                        elif pinned and pinned.room_type == "THEORY":
+                            theory_pool_occ[(d_idx, s_occ)].append(var)
+                        elif v_th is not None:
+                            theory_pool_occ[(d_idx, s_occ)].append(v_th)
+                            lab_pool_occ[(d_idx, s_occ)].append(v_lb)
                         total_pool_occ[(d_idx, s_occ)].append(var)
 
-                    if entry.batch in ("ALL", "A"):
-                        sec_day_labs[(sec_key, "A", d_idx)].append(var)
-                    if entry.batch in ("ALL", "B"):
-                        sec_day_labs[(sec_key, "B", d_idx)].append(var)
+                    if is_lab_entry:
+                        if entry.batch in ("ALL", "A"):
+                            sec_day_labs[(sec_key, "A", d_idx)].append(var)
+                        if entry.batch in ("ALL", "B"):
+                            sec_day_labs[(sec_key, "B", d_idx)].append(var)
 
                     objective_terms.append(SLOT_WEIGHTS.get(p_idx, 0) * var)
 
                 if day_vars:
                     model.Add(sum(day_vars) <= 1)
 
-            if len(entry_vars) < num_lab_sessions:
+            if len(entry_vars) < num_blocks:
                 return SolveResult(
                     success=False,
                     status_name="PRECHECK_INFEASIBLE",
-                    message=f"Insufficient valid slots for lab '{entry.subject.name}' ({entry.branch}-{entry.semester}{entry.section}).",
+                    message=f"Insufficient valid 2-hour slots for '{entry.subject.name}' ({entry.branch}-{entry.semester}{entry.section}).",
                     diagnostics=diagnose_infeasibility(
                         entries, days, max_labs_per_day, theory_rooms, lab_rooms, all_rooms, nec_day_map, nec_slot
                     ),
                 )
-            model.Add(sum(entry_vars) == num_lab_sessions)
+            model.Add(sum(entry_vars) == num_blocks)
 
         else:
             entry_vars = []
@@ -1104,6 +1134,23 @@ def solve_global_timetable(
                     ]
                     if va or vb:
                         model.Add(sum(va) + sum(vb) <= 1)
+
+    # HARD CONSTRAINT 4c: Shared-teacher 2-hour Project/Workshop sessions for Sec A & B go on different days
+    shared_two_hr_groups = defaultdict(list)
+    for e in entries:
+        if e.session_block_hours == 2 and e.subject.type != "LAB" and e.batch == "ALL":
+            shared_two_hr_groups[(e.branch, e.semester, e.subject_id, e.effective_teacher_id)].append(e)
+    for group in shared_two_hr_groups.values():
+        if len(group) > 1:
+            for d_idx in range(num_days):
+                day_block_vars = [
+                    y_vars[(e.id, d_idx, p_idx)]
+                    for e in group
+                    for p_idx in LAB_START_INDICES
+                    if (e.id, d_idx, p_idx) in y_vars
+                ]
+                if len(day_block_vars) > 1:
+                    model.Add(sum(day_block_vars) <= 1)
 
     # HARD CONSTRAINT: Zero Mid-Day Student Gaps (Contiguous Daily Schedule)
     active_sections = sorted({(e.branch, e.semester, e.section) for e in entries})
