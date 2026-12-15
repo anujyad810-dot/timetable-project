@@ -1,5 +1,7 @@
 from django.db import models
 
+from .schedule_config import DEFAULT_NEC_TIME_SLOT, default_nec_day_by_year
+
 
 class Program(models.Model):
     name = models.CharField(max_length=100, unique=True)
@@ -75,6 +77,10 @@ class Subject(models.Model):
     short_code = models.CharField(max_length=30, blank=True, default="")
     type = models.CharField(max_length=20, choices=SUBJECT_TYPE_CHOICES)
     weekly_lectures = models.IntegerField(default=3)
+    is_nec = models.BooleanField(
+        default=False,
+        help_text="Synchronized 1-hour NEC class held simultaneously across all branches of a year.",
+    )
     preferred_room = models.ForeignKey(
         Room,
         on_delete=models.SET_NULL,
@@ -99,6 +105,16 @@ class ScheduleSettings(models.Model):
     )
     include_saturday = models.BooleanField(default=False)
     max_labs_per_day = models.PositiveIntegerField(default=1)
+    nec_day_by_year = models.JSONField(
+        default=default_nec_day_by_year,
+        blank=True,
+        help_text="Fixed NEC day per academic year (e.g. {'1': 'Monday', '2': 'Tuesday', ...}).",
+    )
+    nec_time_slot = models.CharField(
+        max_length=50,
+        default=DEFAULT_NEC_TIME_SLOT,
+        help_text="Configurable NEC time slot (defaults to 05:00 PM – 06:00 PM).",
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -124,6 +140,14 @@ class TimetableEntry(models.Model):
 
     subject = models.ForeignKey(Subject, on_delete=models.CASCADE)
     teacher = models.ForeignKey(Teacher, on_delete=models.CASCADE)
+    lab_instructor = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="lab_instructor_entries",
+        help_text="Optional separate lab instructor/assistant for paired-section labs.",
+    )
     room = models.ForeignKey(
         Room,
         on_delete=models.SET_NULL,
@@ -156,6 +180,26 @@ class TimetableEntry(models.Model):
     @property
     def effective_hours(self):
         return self.weekly_hours if self.weekly_hours is not None else self.subject.weekly_lectures
+
+    @property
+    def effective_teacher(self):
+        if self.subject.type == "LAB" and self.lab_instructor_id:
+            return self.lab_instructor
+        return self.teacher
+
+    @property
+    def effective_teacher_id(self):
+        if self.subject.type == "LAB" and self.lab_instructor_id:
+            return self.lab_instructor_id
+        return self.teacher_id
+
+    @property
+    def is_nec_entry(self):
+        return bool(
+            self.subject.is_nec
+            or "NEC" in (self.subject.short_code or "").upper()
+            or self.subject.code.upper().endswith("-NEC")
+        )
 
     def __str__(self):
         return (

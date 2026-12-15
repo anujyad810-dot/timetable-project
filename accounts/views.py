@@ -31,6 +31,13 @@ from .solver import (
     get_active_days,
     solve_global_timetable,
 )
+from .schedule_config import (
+    DAYS_5,
+    DAYS_6,
+    DEFAULT_NEC_TIME_SLOT,
+    normalize_nec_day_map,
+    validate_nec_config,
+)
 
 
 # --- RBAC Helpers ---
@@ -194,6 +201,7 @@ def teacher_input(request):
         if action == "add":
             subject_id = request.POST.get("subject")
             teacher_id = request.POST.get("teacher_id")
+            lab_instructor_id = request.POST.get("lab_instructor_id") or None
             room_id = request.POST.get("room_id") or None
             batch = request.POST.get("batch") or "ALL"
             duration = int(request.POST.get("duration") or 1)
@@ -216,6 +224,7 @@ def teacher_input(request):
                         batch=batch,
                         defaults={
                             "teacher_id": teacher_id,
+                            "lab_instructor_id": lab_instructor_id if subj.type == "LAB" else None,
                             "room": rm,
                             "weekly_hours": duration,
                         },
@@ -269,7 +278,7 @@ def teacher_input(request):
 
     entries = (
         TimetableEntry.objects.filter(semester=semester, section=section, branch=branch)
-        .select_related("subject", "teacher", "room")
+        .select_related("subject", "teacher", "lab_instructor", "room")
         .order_by("subject__type", "subject__code")
     )
 
@@ -353,6 +362,7 @@ def timetable_view(request):
             "requirement",
             "requirement__subject",
             "requirement__teacher",
+            "requirement__lab_instructor",
             "requirement__room",
             "assigned_room",
         )
@@ -368,6 +378,7 @@ def timetable_view(request):
         lines = []
         has_lab = False
         has_proj = False
+        has_nec = False
         for item in items:
             req = item.requirement
             rm = item.room_obj
@@ -375,14 +386,20 @@ def timetable_view(request):
             batch_tag = f" [Batch {req.batch}]" if req.batch != "ALL" else ""
             short_lbl = req.subject.short_code or req.subject.code
             lines.append(
-                f"{req.subject.name} ({short_lbl}){batch_tag}\n{req.teacher.name}\n({room_name})"
+                f"{req.subject.name} ({short_lbl}){batch_tag}\n{req.effective_teacher.name}\n({room_name})"
             )
-            if req.subject.type == "LAB":
+            if req.is_nec_entry:
+                has_nec = True
+            elif req.subject.type == "LAB":
                 has_lab = True
             elif req.subject.type == "PROJECT_WORKSHOP":
                 has_proj = True
 
-        card_type = "LAB" if has_lab else ("PROJECT" if has_proj else "THEORY")
+        card_type = (
+            "NEC"
+            if has_nec
+            else ("LAB" if has_lab else ("PROJECT" if has_proj else "THEORY"))
+        )
         timetable[day][slot] = {
             "type": card_type,
             "text": "\n---\n".join(lines),
@@ -491,7 +508,7 @@ def download_timetable_pdf(request):
                     room_name = rm.room_name if rm else "TBA"
                     short_lbl = req.subject.short_code or req.subject.code
                     parts.append(
-                        f"<b>{req.subject.name}</b> ({short_lbl})<br/>{req.teacher.name}<br/>({room_name})"
+                        f"<b>{req.subject.name}</b> ({short_lbl})<br/>{req.effective_teacher.name}<br/>({room_name})"
                     )
                 row.append(Paragraph("<br/>---<br/>".join(parts), cell_style))
             else:
@@ -539,15 +556,34 @@ def admin_panel(request):
         action = request.POST.get("action")
 
         if action == "save_settings":
+            include_sat = request.POST.get("include_saturday") == "on"
+            active_days_next = list(DAYS_6 if include_sat else DAYS_5)
+            nec_slot = (
+                request.POST.get("nec_time_slot") or DEFAULT_NEC_TIME_SLOT
+            ).strip()
+            nec_map = {
+                1: (request.POST.get("nec_day_1") or "Monday").strip(),
+                2: (request.POST.get("nec_day_2") or "Tuesday").strip(),
+                3: (request.POST.get("nec_day_3") or "Wednesday").strip(),
+                4: (request.POST.get("nec_day_4") or "Thursday").strip(),
+            }
+            nec_errs = validate_nec_config(nec_map, nec_slot, active_days_next)
+            if nec_errs:
+                for err in nec_errs:
+                    messages.error(request, err)
+                return redirect("/admin-panel/?tab=overview")
+
             settings_obj.session_name = (
                 request.POST.get("session_name") or settings_obj.session_name
             ).strip()
-            settings_obj.include_saturday = request.POST.get("include_saturday") == "on"
+            settings_obj.include_saturday = include_sat
             settings_obj.max_labs_per_day = max(
                 1, int(request.POST.get("max_labs_per_day") or 1)
             )
+            settings_obj.nec_day_by_year = {str(k): v for k, v in nec_map.items()}
+            settings_obj.nec_time_slot = nec_slot
             settings_obj.save()
-            messages.success(request, "Schedule settings updated.")
+            messages.success(request, "Schedule & NEC settings updated.")
             return redirect("/admin-panel/?tab=overview")
 
         if action == "generate_all":
@@ -593,7 +629,7 @@ def admin_panel(request):
         subjects_qs = subjects_qs.filter(semester_id=int(filter_sem))
 
     assignments_qs = TimetableEntry.objects.select_related(
-        "subject", "teacher", "room"
+        "subject", "teacher", "lab_instructor", "room"
     ).all()
     if filter_branch:
         assignments_qs = assignments_qs.filter(branch=filter_branch)
@@ -606,8 +642,8 @@ def admin_panel(request):
 
     # Workload summary per teacher
     teacher_loads = defaultdict(int)
-    for entry in TimetableEntry.objects.select_related("subject"):
-        teacher_loads[entry.teacher_id] += entry.effective_hours
+    for entry in TimetableEntry.objects.select_related("subject", "teacher", "lab_instructor"):
+        teacher_loads[entry.effective_teacher_id] += entry.effective_hours
     teacher_workload = [
         {"teacher": t, "hours": teacher_loads.get(t.id, 0)} for t in teachers
     ]
@@ -621,12 +657,19 @@ def admin_panel(request):
         .order_by("requirement__branch", "requirement__semester", "requirement__section")
     )
 
+    nec_day_map = normalize_nec_day_map(settings_obj.nec_day_by_year)
+    nec_year_rows = [
+        {"year": yr, "day": nec_day_map.get(yr, "")} for yr in (1, 2, 3, 4)
+    ]
+
     return render(
         request,
         "accounts/admin_panel.html",
         {
             "tab": tab,
             "settings_obj": settings_obj,
+            "nec_year_rows": nec_year_rows,
+            "days_choices": list(DAYS_6),
             "teachers": teachers,
             "rooms": rooms,
             "branches": branches,
@@ -761,6 +804,7 @@ def admin_subject_save(request):
         short_code = (request.POST.get("short_code") or "").strip()
         stype = request.POST.get("type") or "THEORY"
         weekly_lectures = max(1, int(request.POST.get("weekly_lectures") or 3))
+        is_nec = request.POST.get("is_nec") == "on"
         pref_room_id = request.POST.get("preferred_room_id") or None
 
         if not (code and name and branch_id):
@@ -774,6 +818,7 @@ def admin_subject_save(request):
                 "short_code": short_code,
                 "type": stype,
                 "weekly_lectures": weekly_lectures,
+                "is_nec": is_nec,
                 "preferred_room_id": pref_room_id,
             }
             if pk:
@@ -804,6 +849,7 @@ def admin_assignment_save(request):
         section = (request.POST.get("section") or "A").strip().upper()
         subject_id = request.POST.get("subject_id")
         teacher_id = request.POST.get("teacher_id")
+        lab_instructor_id = request.POST.get("lab_instructor_id") or None
         room_id = request.POST.get("room_id") or None
         batch = request.POST.get("batch") or "ALL"
         weekly_hours = request.POST.get("weekly_hours")
@@ -814,6 +860,7 @@ def admin_assignment_save(request):
         else:
             subj = get_object_or_404(Subject, pk=subject_id)
             rm = get_object_or_404(Room, pk=room_id) if room_id else None
+            eff_lab_inst = lab_instructor_id if subj.type == "LAB" else None
             if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
                 messages.error(
                     request,
@@ -826,6 +873,7 @@ def admin_assignment_save(request):
                 entry.section = section
                 entry.subject = subj
                 entry.teacher_id = teacher_id
+                entry.lab_instructor_id = eff_lab_inst
                 entry.room = rm
                 entry.batch = batch
                 entry.weekly_hours = weekly_hours_val
@@ -840,6 +888,7 @@ def admin_assignment_save(request):
                     batch=batch,
                     defaults={
                         "teacher_id": teacher_id,
+                        "lab_instructor_id": eff_lab_inst,
                         "room": rm,
                         "weekly_hours": weekly_hours_val,
                     },

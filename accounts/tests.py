@@ -3,8 +3,13 @@ from collections import defaultdict
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from accounts.models import Room, ScheduleSlot, Subject, Teacher, TimetableEntry
-from accounts.solver import LUNCH_SLOT, TEACHING_SLOTS, audit_schedule, solve_global_timetable
+from accounts.models import Room, ScheduleSettings, ScheduleSlot, Subject, Teacher, TimetableEntry
+from accounts.schedule_config import LUNCH_SLOT, TEACHING_SLOTS, get_year_for_semester
+from accounts.solver import (
+    ScheduleValidationError,
+    audit_schedule,
+    solve_global_timetable,
+)
 from seed_data import seed_all
 
 
@@ -16,11 +21,10 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(Room.objects.filter(room_type="LAB").count(), 7)
         self.assertEqual(Teacher.objects.filter(department="CSD").count(), 11)
         self.assertEqual(Teacher.objects.filter(department="CSE").count(), 15)
-        self.assertEqual(Subject.objects.count(), 90)
+        self.assertEqual(Subject.objects.count(), 96)
         self.assertEqual(TimetableEntry.objects.count(), 0)
         self.assertEqual(ScheduleSlot.objects.count(), 0)
 
-        # Student View before teacher generation shows exact unpublished banner
         client = Client()
         client.get(reverse("select_role", args=["student"]))
         resp = client.post(
@@ -35,25 +39,19 @@ class TimetableSystemTestCase(TestCase):
         )
         self.assertNotContains(resp, "Download PDF Schedule")
 
-    def test_teacher_initiated_workflow_and_zero_gap_audit(self):
+    def test_teacher_initiated_global_solve_nec_paired_labs_and_zero_gaps(self):
         seed_all(reset=True, include_mappings=False)
         client = Client()
 
-        # Login as Teacher / Coordinator
         login_resp = client.post(
             reverse("teacher_login"),
             {"username": "teacher", "password": "mits@2026"},
         )
         self.assertEqual(login_resp.status_code, 302)
 
-        # Load 16-batch mappings via Admin Panel, then explicitly trigger Generate Timetable
-        load_resp = client.post(
-            reverse("admin_panel"),
-            {"action": "load_default_mappings"},
-        )
-        self.assertEqual(load_resp.status_code, 302)
-        self.assertEqual(TimetableEntry.objects.count(), 180)
-        self.assertEqual(ScheduleSlot.objects.count(), 0)  # Still unpublished until Generate!
+        client.post(reverse("admin_panel"), {"action": "load_default_mappings"})
+        self.assertEqual(TimetableEntry.objects.count(), 192)
+        self.assertEqual(ScheduleSlot.objects.count(), 0)
 
         gen_resp = client.post(
             reverse("admin_panel"),
@@ -63,34 +61,58 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(gen_resp.status_code, 200)
         self.assertContains(gen_resp, "VERIFIED: 0 Clashes")
 
-        # Audit all 16 sections explicitly
-        audit = audit_schedule()
-        self.assertTrue(audit["is_valid"], msg=f"Audit failed: {audit}")
+        audit = audit_schedule(raise_on_error=True)
+        self.assertTrue(audit["is_valid"])
         self.assertEqual(audit["total_clashes"], 0)
-        self.assertEqual(audit["teacher_clashes"], [])
-        self.assertEqual(audit["room_clashes"], [])
-        self.assertEqual(audit["section_clashes"], [])
-        self.assertEqual(audit["mid_day_gaps"], [])
-        self.assertEqual(audit["lunch_violations"], [])
-        self.assertEqual(audit["lab_continuity_violations"], [])
-        self.assertEqual(audit["daily_lab_limit_violations"], [])
         self.assertFalse(ScheduleSlot.objects.filter(time_slot=LUNCH_SLOT).exists())
 
-        # Double-check every single (section, day) has a single contiguous block
+        # Verify NEC rule: fixed distinct day per year, 5-6 PM, identical across CSE & CSD
+        expected_nec_days = {1: "Monday", 2: "Tuesday", 3: "Wednesday", 4: "Thursday"}
+        nec_slots = list(
+            ScheduleSlot.objects.select_related("requirement", "requirement__subject").filter(
+                requirement__subject__is_nec=True
+            )
+        )
+        self.assertEqual(len(nec_slots), 16)
+        for s in nec_slots:
+            yr = get_year_for_semester(s.requirement.semester)
+            self.assertEqual(s.day, expected_nec_days[yr])
+            self.assertEqual(s.time_slot, "05:00 PM – 06:00 PM")
+
+        # Verify Paired-Section Lab rule across all 8 branch-semesters (16 sections)
+        lab_slots = defaultdict(set)
+        lab_subjs = defaultdict(set)
+        for s in ScheduleSlot.objects.select_related("requirement", "requirement__subject").filter(
+            requirement__subject__type="LAB"
+        ):
+            r = s.requirement
+            lab_slots[(r.branch, r.semester, r.section)].add((s.day, s.time_slot))
+            lab_subjs[(r.branch, r.semester, r.section, s.day, s.time_slot)].add(r.subject_id)
+
+        for br in ("CSE", "CSD"):
+            for sem in (1, 3, 5, 7):
+                self.assertEqual(
+                    lab_slots[(br, sem, "A")],
+                    lab_slots[(br, sem, "B")],
+                    msg=f"Paired labs did not occur at the exact same slots for {br} Sem {sem}",
+                )
+                for day, ts in lab_slots[(br, sem, "A")]:
+                    self.assertNotEqual(
+                        lab_subjs[(br, sem, "A", day, ts)],
+                        lab_subjs[(br, sem, "B", day, ts)],
+                        msg=f"Same lab scheduled simultaneously in {br} Sem {sem} on {day} {ts}",
+                    )
+
+        # Verify zero mid-day student gaps across all 16 sections
         sec_day_slots = defaultdict(set)
         for slot in ScheduleSlot.objects.select_related("requirement"):
             req = slot.requirement
             sec_day_slots[(req.branch, req.semester, req.section, slot.day)].add(
                 TEACHING_SLOTS.index(slot.time_slot)
             )
-        sections_seen = {(b, sem, sec) for (b, sem, sec, _d) in sec_day_slots}
-        self.assertEqual(len(sections_seen), 16)
+        self.assertEqual(len({(b, s, sec) for (b, s, sec, _) in sec_day_slots}), 16)
         for key, idxs in sec_day_slots.items():
-            self.assertEqual(
-                sorted(idxs),
-                list(range(min(idxs), max(idxs) + 1)),
-                msg=f"Mid-day gap detected for {key}: {sorted(idxs)}",
-            )
+            self.assertEqual(sorted(idxs), list(range(min(idxs), max(idxs) + 1)), msg=key)
 
         # Verify Digital Electronics Lab prioritized DCD-LAB
         dig_elec_slots = ScheduleSlot.objects.filter(
@@ -99,19 +121,98 @@ class TimetableSystemTestCase(TestCase):
         self.assertTrue(dig_elec_slots.exists())
         self.assertTrue(all(s.assigned_room.room_name == "DCD-LAB" for s in dig_elec_slots))
 
-    def test_infeasibility_conflict_explainer(self):
+    def test_nec_config_rejects_duplicate_year_days_and_supports_custom_day(self):
         seed_all(reset=True, include_mappings=True)
-        teacher = Teacher.objects.first()
-        TimetableEntry.objects.filter(branch="CSE", semester=1, section="A").update(
-            teacher=teacher, weekly_hours=8
+        cfg = ScheduleSettings.get_solo()
+        cfg.nec_day_by_year = {"1": "Friday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday"}
+        cfg.save()
+
+        res = solve_global_timetable(branch="CSE", semester=1, section="A", time_limit_seconds=8.0)
+        self.assertTrue(res.success, msg=f"{res.message} | {res.diagnostics}")
+        nec = ScheduleSlot.objects.filter(
+            requirement__branch="CSE", requirement__semester=1, requirement__subject__is_nec=True
         )
-        res = solve_global_timetable(time_limit_seconds=5.0)
+        self.assertTrue(nec.exists())
+        self.assertTrue(all(s.day == "Friday" for s in nec))
+
+        # Duplicate NEC day between Year 1 and Year 2 must fail loudly
+        cfg.nec_day_by_year = {"1": "Tuesday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday"}
+        cfg.save()
+        bad_res = solve_global_timetable(time_limit_seconds=5.0)
+        self.assertFalse(bad_res.success)
+        self.assertTrue(any("nec day conflict" in d.lower() for d in bad_res.diagnostics))
+
+    def test_paired_lab_shared_teacher_conflict_detection_and_resolution(self):
+        seed_all(reset=True, include_mappings=True)
+        # Force both labs in CSE Sem 7 to share the exact same primary teacher -> must fail loudly
+        shared_teacher = Teacher.objects.get(name="Manisha Pathak")
+        TimetableEntry.objects.filter(
+            branch="CSE", semester=7, subject__type="LAB"
+        ).update(teacher=shared_teacher, lab_instructor=None)
+
+        res = solve_global_timetable(branch="CSE", semester=7, section="A", time_limit_seconds=8.0)
         self.assertFalse(res.success)
-        self.assertTrue(len(res.diagnostics) > 0)
+        self.assertTrue(
+            any("teacher conflict" in d.lower() and "lab_instructor" in d.lower() for d in res.diagnostics),
+            msg=f"Expected paired-lab teacher conflict explanation, got: {res.diagnostics}",
+        )
+
+        # Resolve by assigning separate lab instructors to Section B's paired labs
+        TimetableEntry.objects.filter(
+            branch="CSE", semester=7, section="B", subject__code="CSE7-PSC"
+        ).update(lab_instructor=Teacher.objects.get(name="Dr. R. K. Gupta"))
+        TimetableEntry.objects.filter(
+            branch="CSE", semester=7, section="B", subject__code="CSE7-CPS"
+        ).update(lab_instructor=Teacher.objects.get(name="Yamini Richhariya"))
+
+        resolved = solve_global_timetable(branch="CSE", semester=7, section="A", time_limit_seconds=8.0)
+        self.assertTrue(resolved.success, msg=f"{resolved.message} | {resolved.diagnostics}")
+
+    def test_audit_fails_loudly_for_every_clash_type(self):
+        seed_all(reset=True, include_mappings=True)
+        e_a_th1 = TimetableEntry.objects.get(branch="CSE", semester=1, section="A", subject__code="15261101")
+        e_b_th1 = TimetableEntry.objects.get(branch="CSE", semester=1, section="B", subject__code="15261101")
+        e_a_th2 = TimetableEntry.objects.get(branch="CSE", semester=1, section="A", subject__code="15261102")
+        e_a_lab1 = TimetableEntry.objects.get(branch="CSE", semester=1, section="A", subject__code="15261106")
+        e_b_lab1 = TimetableEntry.objects.get(branch="CSE", semester=1, section="B", subject__code="15261106")
+        e_a_nec = TimetableEntry.objects.get(branch="CSE", semester=1, section="A", subject__code="CSE1-NEC")
+
+        r1 = Room.objects.get(room_name="LT2")
+        r2 = Room.objects.get(room_name="004")
+        lab1 = Room.objects.get(room_name="PL1-LAB")
+        lab2 = Room.objects.get(room_name="PL2-LAB")
+
+        # 1) Teacher + Room clash (same shared teacher & same room in Mon 10-11),
+        # 2) Section clash + Mid-day gap (Mon 10-11 & 12-1 skipping 11-12),
+        # 3) Lab split across lunch (Mon 12-1 & 2-3) + unpaired + same lab in A & B,
+        # 4) NEC placed on wrong day/slot + non-NEC overlapping NEC slot
+        ScheduleSlot.objects.bulk_create([
+            ScheduleSlot(requirement=e_a_th1, assigned_room=r1, day="Monday", time_slot=TEACHING_SLOTS[0]),
+            ScheduleSlot(requirement=e_b_th1, assigned_room=r1, day="Monday", time_slot=TEACHING_SLOTS[0]),
+            ScheduleSlot(requirement=e_a_th2, assigned_room=r2, day="Monday", time_slot=TEACHING_SLOTS[0]),
+            ScheduleSlot(requirement=e_a_th2, assigned_room=r2, day="Monday", time_slot=TEACHING_SLOTS[2]),
+            ScheduleSlot(requirement=e_a_lab1, assigned_room=lab1, day="Wednesday", time_slot=TEACHING_SLOTS[2]),
+            ScheduleSlot(requirement=e_a_lab1, assigned_room=lab1, day="Wednesday", time_slot=TEACHING_SLOTS[3]),
+            ScheduleSlot(requirement=e_b_lab1, assigned_room=lab2, day="Wednesday", time_slot=TEACHING_SLOTS[2]),
+            ScheduleSlot(requirement=e_b_lab1, assigned_room=lab2, day="Wednesday", time_slot=TEACHING_SLOTS[3]),
+            ScheduleSlot(requirement=e_a_nec, assigned_room=r2, day="Friday", time_slot=TEACHING_SLOTS[1]),
+        ])
+
+        audit = audit_schedule()
+        self.assertFalse(audit["is_valid"])
+        self.assertTrue(audit["teacher_clashes"])
+        self.assertTrue(audit["room_clashes"])
+        self.assertTrue(audit["section_clashes"])
+        self.assertTrue(audit["mid_day_gaps"])
+        self.assertTrue(audit["lab_continuity_violations"])
+        self.assertTrue(audit["nec_violations"])
+        self.assertTrue(audit["paired_lab_violations"])
+        with self.assertRaises(ScheduleValidationError):
+            audit_schedule(raise_on_error=True)
 
     def test_rbac_student_vs_teacher_access(self):
         seed_all(reset=True, include_mappings=True)
-        res = solve_global_timetable(time_limit_seconds=12.0)
+        res = solve_global_timetable(time_limit_seconds=20.0)
         self.assertTrue(res.success)
 
         client = Client()

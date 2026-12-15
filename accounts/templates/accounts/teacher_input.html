@@ -107,6 +107,15 @@ tr:last-child td { border-bottom: none; }
                     </select>
                 </div>
                 <div class="select-card">
+                    <h3>Lab Instructor (Optional)</h3>
+                    <select name="lab_instructor_id">
+                        <option value="">Same as Primary Teacher</option>
+                        {% for t in teachers %}
+                        <option value="{{ t.id }}">{{ t.name }} ({{ t.department|default:"MITS" }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="select-card">
                     <h3>Room (Optional)</h3>
                     <select name="room_id">
                         <option value="">Auto-Assign Optimal Room (OR-Tools)</option>
@@ -156,7 +165,7 @@ tr:last-child td { border-bottom: none; }
                         <td>{{ entry.subject.code }}</td>
                         <td>{{ entry.subject.name }}</td>
                         <td>{{ entry.subject.type }}</td>
-                        <td>{{ entry.teacher.name }}</td>
+                        <td>{{ entry.effective_teacher.name }}{% if entry.lab_instructor %} (Lab Asst){% endif %}</td>
                         <td>{{ entry.room.room_name|default:"Auto (OR-Tools)" }}</td>
                         <td>{{ entry.effective_hours }}</td>
                         <td>{{ entry.batch }}</td>

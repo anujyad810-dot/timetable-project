@@ -8,41 +8,67 @@
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{% static 'accounts/teacher-style.css' %}">
     <style>
-        body { background: #f4f7f6; color: #2c3e50; }
-        .admin-wrap { max-width: 1360px; margin: 24px auto; padding: 0 20px 50px; }
+        body { background: #f4f7f6; color: #2c3e50; overflow-x: hidden; }
+        .admin-wrap { max-width: 1360px; margin: 24px auto; padding: 0 20px 50px; width: 100%; }
         .top-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
-        .top-bar h2 { color: #0f4c75; font-size: 1.5rem; }
+        .top-bar h2 { color: #0f4c75; font-size: 1.45rem; }
         .top-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-        .btn-pill { display: inline-block; padding: 10px 18px; border-radius: 30px; text-decoration: none; font-weight: 600; font-size: 0.85rem; border: none; cursor: pointer; color: #fff; background: #0f4c75; }
+        .btn-pill { display: inline-block; padding: 10px 18px; border-radius: 30px; text-decoration: none; font-weight: 600; font-size: 0.85rem; border: none; cursor: pointer; color: #fff; background: #0f4c75; text-align: center; }
         .btn-pill.blue { background: #3282b8; }
         .btn-pill.green { background: #27ae60; }
         .btn-pill.red { background: #e74c3c; }
         .btn-pill:hover { opacity: 0.92; }
         .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; border-bottom: 2px solid #dce6ef; padding-bottom: 10px; }
-        .tab-link { padding: 9px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 0.9rem; color: #0f4c75; background: #e6eff6; }
+        .tab-link { padding: 9px 16px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 0.88rem; color: #0f4c75; background: #e6eff6; }
         .tab-link.active { background: #0f4c75; color: #fff; }
-        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 24px; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; margin-bottom: 24px; }
         .stat-card { background: #fff; border-radius: 12px; padding: 18px; box-shadow: 0 4px 14px rgba(0,0,0,0.06); border-left: 4px solid #3282b8; }
         .stat-card .num { font-size: 1.8rem; font-weight: 700; color: #0f4c75; }
         .stat-card .lbl { font-size: 0.82rem; color: #607d8b; font-weight: 500; }
         .panel-card { background: #fff; border-radius: 14px; padding: 22px; box-shadow: 0 6px 20px rgba(0,0,0,0.06); margin-bottom: 24px; }
-        .panel-card h3 { color: #0f4c75; margin-bottom: 14px; font-size: 1.15rem; }
-        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; align-items: end; }
+        .panel-card h3 { color: #0f4c75; margin-bottom: 14px; font-size: 1.12rem; }
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; align-items: end; }
         .field label { display: block; font-size: 0.8rem; font-weight: 600; color: #455a64; margin-bottom: 5px; }
-        .field input, .field select, .field textarea { width: 100%; padding: 9px 11px; border: 1px solid #cfd8dc; border-radius: 8px; font-size: 0.88rem; background: #fff; }
+        .field input, .field select, .field textarea { width: 100%; max-width: 100%; padding: 9px 11px; border: 1px solid #cfd8dc; border-radius: 8px; font-size: 0.88rem; background: #fff; }
+        @media (min-width: 680px) {
+            .field.wide { grid-column: span 2; }
+        }
         .alert-msg { padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 0.9rem; font-weight: 500; }
         .alert-msg.success { background: #e8f5e9; color: #1b5e20; border-left: 4px solid #2e7d32; }
         .alert-msg.error { background: #ffebee; color: #b71c1c; border-left: 4px solid #c62828; }
-        .mini-btn { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #fff; }
+        .mini-btn { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #fff; margin: 2px; }
         .mini-edit { background: #3282b8; }
         .mini-del { background: #e74c3c; }
-        .badge-ok { background: #e8f5e9; color: #1b5e20; padding: 4px 10px; border-radius: 14px; font-weight: 600; font-size: 0.8rem; }
-        .badge-err { background: #ffebee; color: #b71c1c; padding: 4px 10px; border-radius: 14px; font-weight: 600; font-size: 0.8rem; }
+        .badge-ok { background: #e8f5e9; color: #1b5e20; padding: 4px 10px; border-radius: 14px; font-weight: 600; font-size: 0.8rem; display: inline-block; }
+        .badge-err { background: #ffebee; color: #b71c1c; padding: 4px 10px; border-radius: 14px; font-weight: 600; font-size: 0.8rem; display: inline-block; }
         .filter-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
-        .filter-row select { padding: 8px 12px; border: 1px solid #cfd8dc; border-radius: 8px; }
-        .scroll-table { max-height: 520px; overflow: auto; }
-        .modern-table th, .modern-table td { padding: 10px 12px; font-size: 0.83rem; }
+        .filter-row select { padding: 8px 12px; border: 1px solid #cfd8dc; border-radius: 8px; max-width: 100%; }
+        .admin-table-wrap { width: 100%; max-height: 540px; overflow: auto; -webkit-overflow-scrolling: touch; border-radius: 10px; }
+        .admin-table { width: 100%; min-width: 620px; border-collapse: collapse; background: #fff; }
+        .admin-table th, .admin-table td { padding: 10px 12px; border: 1px solid #edf2f7; text-align: center; font-size: 0.83rem; }
+        .admin-table thead th { background: #0f4c75; color: #fff; font-weight: 600; position: sticky; top: 0; z-index: 1; }
         .section-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+        .nec-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
+        .nec-box h4 { color: #0f4c75; font-size: 0.98rem; margin-bottom: 10px; }
+
+        @media (max-width: 768px) {
+            .admin-wrap { padding: 0 12px 40px; margin: 16px auto; }
+            .panel-card { padding: 16px; }
+            .top-bar { flex-direction: column; align-items: stretch; }
+            .top-bar h2 { font-size: 1.2rem; text-align: center; }
+            .top-actions { flex-direction: column; }
+            .top-actions .btn-pill, .top-actions form { width: 100%; }
+            .top-actions form .btn-pill { width: 100%; }
+            .tabs { gap: 6px; }
+            .tab-link { flex: 1 1 45%; text-align: center; font-size: 0.82rem; padding: 8px 10px; }
+            .form-grid { grid-template-columns: 1fr; }
+            .filter-row select, .filter-row .btn-pill { width: 100%; }
+        }
+        @media (max-width: 480px) {
+            .stats-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+            .stat-card { padding: 12px; }
+            .stat-card .num { font-size: 1.4rem; }
+        }
     </style>
 </head>
 <body>
@@ -99,7 +125,7 @@
         </div>
 
         <div class="panel-card">
-            <h3>Academic Session & Constraint Settings</h3>
+            <h3>Academic Session & Configurable NEC Settings</h3>
             <form method="post" style="padding:0;">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="save_settings">
@@ -113,13 +139,37 @@
                         <input type="number" name="max_labs_per_day" min="1" max="3" value="{{ settings_obj.max_labs_per_day }}" required>
                     </div>
                     <div class="field">
+                        <label>NEC Fixed Time Slot</label>
+                        <select name="nec_time_slot">
+                            {% for ts in teaching_slots %}
+                                <option value="{{ ts }}" {% if settings_obj.nec_time_slot == ts %}selected{% endif %}>{{ ts }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
                         <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                             <input type="checkbox" name="include_saturday" style="width:auto;" {% if settings_obj.include_saturday %}checked{% endif %}>
                             Include Saturday (Mon–Sat Schedule)
                         </label>
                     </div>
-                    <div class="field">
-                        <button type="submit" class="btn-pill">Save Settings</button>
+                </div>
+
+                <div class="nec-box">
+                    <h4>Fixed NEC Day Per Academic Year (Must Differ Between Years)</h4>
+                    <div class="form-grid">
+                        {% for row in nec_year_rows %}
+                        <div class="field">
+                            <label>Year {{ row.year }} (Sem {% if row.year == 1 %}1–2{% elif row.year == 2 %}3–4{% elif row.year == 3 %}5–6{% else %}7–8{% endif %})</label>
+                            <select name="nec_day_{{ row.year }}">
+                                {% for d in days_choices %}
+                                    <option value="{{ d }}" {% if row.day == d %}selected{% endif %}>{{ d }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endfor %}
+                        <div class="field">
+                            <button type="submit" class="btn-pill" style="width:100%;">Save Settings</button>
+                        </div>
                     </div>
                 </div>
             </form>
@@ -164,9 +214,9 @@
                     </div>
                     <div class="field"><label>Phone</label><input type="text" name="phone" id="t_phone"></div>
                     <div class="field"><label>Email</label><input type="email" name="email" id="t_email"></div>
-                    <div class="field"><label>Max Hrs / Day (Soft)</label><input type="number" name="max_hours_per_day" id="t_maxhrs" min="1" max="7" value="5"></div>
-                    <div class="field" style="grid-column: span 2;">
-                        <label>Unavailable Slots (optional, one per line: Day|Slot, e.g. Monday|10:00 AM – 11:00 AM)</label>
+                    <div class="field"><label>Max Hrs / Day (Soft)</label><input type="number" name="max_hours_per_day" id="t_maxhrs" min="1" max="7" value="6"></div>
+                    <div class="field wide">
+                        <label>Unavailable Slots (optional, one per line: Day|Slot)</label>
                         <textarea name="unavailable_slots" id="t_unavail" rows="2" placeholder="Monday|10:00 AM – 11:00 AM"></textarea>
                     </div>
                     <div class="field">
@@ -177,8 +227,8 @@
             </form>
         </div>
 
-        <div class="panel-card table-responsive scroll-table">
-            <table class="modern-table">
+        <div class="panel-card admin-table-wrap">
+            <table class="admin-table">
                 <thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Max/Day</th><th>Actions</th></tr></thead>
                 <tbody>
                     {% for t in teachers %}
@@ -227,8 +277,8 @@
             </form>
         </div>
 
-        <div class="panel-card table-responsive">
-            <table class="modern-table">
+        <div class="panel-card admin-table-wrap">
+            <table class="admin-table">
                 <thead><tr><th>Room Name</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
                 <tbody>
                     {% for r in rooms %}
@@ -295,8 +345,14 @@
                         </select>
                     </div>
                     <div class="field">
+                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                            <input type="checkbox" name="is_nec" id="s_nec" style="width:auto;">
+                            Year-Synchronized NEC Class
+                        </label>
+                    </div>
+                    <div class="field">
                         <button type="submit" class="btn-pill green">Save Subject</button>
-                        <button type="button" class="btn-pill" onclick="document.getElementById('s_id').value='';document.getElementById('s_code').value='';document.getElementById('s_name').value='';">Clear</button>
+                        <button type="button" class="btn-pill" onclick="document.getElementById('s_id').value='';document.getElementById('s_code').value='';document.getElementById('s_name').value='';document.getElementById('s_nec').checked=false;">Clear</button>
                     </div>
                 </div>
             </form>
@@ -319,9 +375,9 @@
                 </select>
                 <button type="submit" class="btn-pill blue">Filter</button>
             </form>
-            <div class="table-responsive scroll-table">
-                <table class="modern-table">
-                    <thead><tr><th>Dept</th><th>Sem</th><th>Code</th><th>Short</th><th>Subject</th><th>Type</th><th>Hrs/Wk</th><th>Preferred Room</th><th>Actions</th></tr></thead>
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th>Dept</th><th>Sem</th><th>Code</th><th>Short</th><th>Subject</th><th>Type</th><th>NEC</th><th>Hrs/Wk</th><th>Preferred Room</th><th>Actions</th></tr></thead>
                     <tbody>
                         {% for s in subjects %}
                         <tr>
@@ -331,11 +387,12 @@
                             <td>{{ s.short_code }}</td>
                             <td>{{ s.name }}</td>
                             <td>{{ s.type }}</td>
+                            <td>{% if s.is_nec %}Yes{% else %}-{% endif %}</td>
                             <td>{{ s.weekly_lectures }}</td>
                             <td>{{ s.preferred_room.room_name|default:"-" }}</td>
                             <td>
                                 <button type="button" class="mini-btn mini-edit"
-                                    onclick="editSubject('{{ s.id }}', '{{ s.branch_id }}', '{{ s.semester_id }}', '{{ s.code|escapejs }}', '{{ s.short_code|escapejs }}', '{{ s.name|escapejs }}', '{{ s.type }}', '{{ s.weekly_lectures }}', '{{ s.preferred_room_id|default:'' }}')">Edit</button>
+                                    onclick="editSubject('{{ s.id }}', '{{ s.branch_id }}', '{{ s.semester_id }}', '{{ s.code|escapejs }}', '{{ s.short_code|escapejs }}', '{{ s.name|escapejs }}', '{{ s.type }}', '{{ s.weekly_lectures }}', '{{ s.preferred_room_id|default:'' }}', {{ s.is_nec|yesno:'true,false' }})">Edit</button>
                                 <form method="post" action="{% url 'admin_subject_delete' s.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete subject {{ s.name|escapejs }}?');">
                                     {% csrf_token %}
                                     <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -391,8 +448,15 @@
                         </select>
                     </div>
                     <div class="field">
-                        <label>Faculty</label>
+                        <label>Primary Faculty</label>
                         <select name="teacher_id" id="a_teacher" required>
+                            {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Lab Instructor / Asst (Optional)</label>
+                        <select name="lab_instructor_id" id="a_lab_inst">
+                            <option value="">Same as Primary Faculty</option>
                             {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
                         </select>
                     </div>
@@ -437,22 +501,22 @@
                 </select>
                 <button type="submit" class="btn-pill blue">Filter</button>
             </form>
-            <div class="table-responsive scroll-table">
-                <table class="modern-table">
-                    <thead><tr><th>Batch</th><th>Subject</th><th>Type</th><th>Faculty</th><th>Room</th><th>Hrs</th><th>Sub-Batch</th><th>Actions</th></tr></thead>
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th>Batch</th><th>Subject</th><th>Type</th><th>Faculty (Effective)</th><th>Room</th><th>Hrs</th><th>Sub-Batch</th><th>Actions</th></tr></thead>
                     <tbody>
                         {% for a in assignments %}
                         <tr>
                             <td><strong>{{ a.branch }}-{{ a.semester }}{{ a.section }}</strong></td>
                             <td>{{ a.subject.code }} — {{ a.subject.name }}</td>
                             <td>{{ a.subject.type }}</td>
-                            <td>{{ a.teacher.name }}</td>
+                            <td>{{ a.effective_teacher.name }}{% if a.lab_instructor %} <small>(Lab Asst)</small>{% endif %}</td>
                             <td>{{ a.room.room_name|default:"Auto" }}</td>
                             <td>{{ a.effective_hours }}</td>
                             <td>{{ a.batch }}</td>
                             <td>
                                 <button type="button" class="mini-btn mini-edit"
-                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.section }}', '{{ a.subject_id }}', '{{ a.teacher_id }}', '{{ a.room_id|default:'' }}', '{{ a.effective_hours }}', '{{ a.batch }}')">Edit</button>
+                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.section }}', '{{ a.subject_id }}', '{{ a.teacher_id }}', '{{ a.lab_instructor_id|default:'' }}', '{{ a.room_id|default:'' }}', '{{ a.effective_hours }}', '{{ a.batch }}')">Edit</button>
                                 <form method="post" action="{% url 'admin_assignment_delete' a.id %}" style="display:inline; padding:0;">
                                     {% csrf_token %}
                                     <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -477,36 +541,42 @@
                     <span class="badge-err">{{ audit.total_clashes }} Clash(es) Detected</span>
                 {% endif %}
             </p>
-            <table class="modern-table">
-                <thead><tr><th>Constraint Check</th><th>Violations</th><th>Details</th></tr></thead>
-                <tbody>
-                    <tr><td>Zero Teacher Clash</td><td>{{ audit.teacher_clashes|length }}</td><td>{{ audit.teacher_clashes|join:"; "|default:"0 Teacher Clashes" }}</td></tr>
-                    <tr><td>Zero Room / Lab Clash</td><td>{{ audit.room_clashes|length }}</td><td>{{ audit.room_clashes|join:"; "|default:"0 Room Clashes" }}</td></tr>
-                    <tr><td>Zero Batch / Section Clash</td><td>{{ audit.section_clashes|length }}</td><td>{{ audit.section_clashes|join:"; "|default:"0 Section Clashes" }}</td></tr>
-                    <tr><td>Room Type Matching (Theory vs Lab)</td><td>{{ audit.room_type_violations|length }}</td><td>{{ audit.room_type_violations|join:"; "|default:"Passed" }}</td></tr>
-                    <tr><td>Lunch Break Isolation (1–2 PM)</td><td>{{ audit.lunch_violations|length }}</td><td>{{ audit.lunch_violations|join:"; "|default:"Passed" }}</td></tr>
-                    <tr><td>2-Hour Contiguous Lab Rule</td><td>{{ audit.lab_continuity_violations|length }}</td><td>{{ audit.lab_continuity_violations|join:"; "|default:"Passed" }}</td></tr>
-                    <tr><td>Max {{ settings_obj.max_labs_per_day }} Lab / Day / Section</td><td>{{ audit.daily_lab_limit_violations|length }}</td><td>{{ audit.daily_lab_limit_violations|join:"; "|default:"Passed" }}</td></tr>
-                    <tr><td>Zero Mid-Day Student Gaps (Contiguous Daily Schedule)</td><td>{{ audit.mid_day_gaps|length }}</td><td>{{ audit.mid_day_gaps|join:"; "|default:"0 Mid-Day Gaps" }}</td></tr>
-                </tbody>
-            </table>
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th>Constraint Check</th><th>Violations</th><th>Details</th></tr></thead>
+                    <tbody>
+                        <tr><td>Zero Teacher Clash</td><td>{{ audit.teacher_clashes|length }}</td><td>{{ audit.teacher_clashes|join:"; "|default:"0 Teacher Clashes" }}</td></tr>
+                        <tr><td>Zero Room / Lab Clash</td><td>{{ audit.room_clashes|length }}</td><td>{{ audit.room_clashes|join:"; "|default:"0 Room Clashes" }}</td></tr>
+                        <tr><td>Zero Batch / Section Clash</td><td>{{ audit.section_clashes|length }}</td><td>{{ audit.section_clashes|join:"; "|default:"0 Section Clashes" }}</td></tr>
+                        <tr><td>Room Type Matching (Theory vs Lab)</td><td>{{ audit.room_type_violations|length }}</td><td>{{ audit.room_type_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Lunch Break Isolation (1–2 PM)</td><td>{{ audit.lunch_violations|length }}</td><td>{{ audit.lunch_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>2-Hour Contiguous Lab Rule</td><td>{{ audit.lab_continuity_violations|length }}</td><td>{{ audit.lab_continuity_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Max {{ settings_obj.max_labs_per_day }} Lab / Day / Section</td><td>{{ audit.daily_lab_limit_violations|length }}</td><td>{{ audit.daily_lab_limit_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Zero Mid-Day Student Gaps</td><td>{{ audit.mid_day_gaps|length }}</td><td>{{ audit.mid_day_gaps|join:"; "|default:"0 Mid-Day Gaps" }}</td></tr>
+                        <tr><td>NEC Year-Sync & Distinct-Day Rule</td><td>{{ audit.nec_violations|length }}</td><td>{{ audit.nec_violations|join:"; "|default:"0 NEC Violations" }}</td></tr>
+                        <tr><td>Paired-Section Alternating Lab Rule</td><td>{{ audit.paired_lab_violations|length }}</td><td>{{ audit.paired_lab_violations|join:"; "|default:"0 Paired-Lab Violations" }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
 
-        <div class="panel-card table-responsive scroll-table">
+        <div class="panel-card">
             <h3>Faculty Weekly Teaching Load</h3>
-            <table class="modern-table">
-                <thead><tr><th>Faculty</th><th>Department</th><th>Designation</th><th>Assigned Hours / Week</th></tr></thead>
-                <tbody>
-                    {% for row in teacher_workload %}
-                    <tr>
-                        <td><strong>{{ row.teacher.name }}</strong></td>
-                        <td>{{ row.teacher.department }}</td>
-                        <td>{{ row.teacher.designation }}</td>
-                        <td>{{ row.hours }} hrs</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th>Faculty</th><th>Department</th><th>Designation</th><th>Assigned Hours / Week</th></tr></thead>
+                    <tbody>
+                        {% for row in teacher_workload %}
+                        <tr>
+                            <td><strong>{{ row.teacher.name }}</strong></td>
+                            <td>{{ row.teacher.department }}</td>
+                            <td>{{ row.teacher.designation }}</td>
+                            <td>{{ row.hours }} hrs</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
         </div>
         {% endif %}
     </div>
@@ -525,7 +595,7 @@
         }
         function resetTeacherForm() {
             ['t_id','t_name','t_desig','t_phone','t_email','t_unavail'].forEach(k => document.getElementById(k).value = '');
-            document.getElementById('t_maxhrs').value = 5;
+            document.getElementById('t_maxhrs').value = 6;
         }
         function editRoom(id, name, type, cap) {
             document.getElementById('r_id').value = id;
@@ -534,7 +604,7 @@
             document.getElementById('r_cap').value = cap;
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
-        function editSubject(id, brId, sem, code, shortCode, name, type, hrs, prefRoom) {
+        function editSubject(id, brId, sem, code, shortCode, name, type, hrs, prefRoom, isNec) {
             document.getElementById('s_id').value = id;
             document.getElementById('s_branch').value = brId;
             document.getElementById('s_sem').value = sem;
@@ -544,15 +614,17 @@
             document.getElementById('s_type').value = type;
             document.getElementById('s_hrs').value = hrs;
             document.getElementById('s_pref').value = prefRoom;
+            document.getElementById('s_nec').checked = Boolean(isNec);
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
-        function editAssignment(id, br, sem, sec, subjId, teacherId, roomId, hrs, batch) {
+        function editAssignment(id, br, sem, sec, subjId, teacherId, labInstId, roomId, hrs, batch) {
             document.getElementById('a_id').value = id;
             document.getElementById('a_branch').value = br;
             document.getElementById('a_sem').value = sem;
             document.getElementById('a_sec').value = sec;
             document.getElementById('a_subj').value = subjId;
             document.getElementById('a_teacher').value = teacherId;
+            document.getElementById('a_lab_inst').value = labInstId;
             document.getElementById('a_room').value = roomId;
             document.getElementById('a_hrs').value = hrs;
             document.getElementById('a_batch').value = batch;

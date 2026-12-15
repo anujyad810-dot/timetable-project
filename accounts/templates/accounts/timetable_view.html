@@ -14,6 +14,12 @@
             border-left: 4px solid #8e24aa;
             color: #4a148c;
         }
+        .nec-card {
+            background-color: #fff8e1;
+            border-left: 4px solid #f59e0b;
+            color: #92400e;
+            font-weight: 600;
+        }
         .alert-banner {
             max-width: 900px;
             margin: 0 auto 20px;
@@ -46,6 +52,10 @@
         .secondary-btn:hover { background: #3282b8; }
         @media print {
             .action-footer, .nav-actions { display: none; }
+        }
+        @media (max-width: 600px) {
+            .timetable-title { font-size: 1.15rem; line-height: 1.6; }
+            .download-btn, .secondary-btn { width: 100%; text-align: center; }
         }
     </style>
 </head>
@@ -106,7 +116,7 @@
                                     {% elif not cell %}
                                         <div class="free-box">Free</div>
                                     {% else %}
-                                        <div class="subject-box {% if cell.type == 'LAB' %}lab-card{% elif cell.type == 'PROJECT' %}project-card{% else %}theory-card{% endif %}">
+                                        <div class="subject-box {% if cell.type == 'NEC' %}nec-card{% elif cell.type == 'LAB' %}lab-card{% elif cell.type == 'PROJECT' %}project-card{% else %}theory-card{% endif %}">
                                             {{ cell.text|linebreaksbr }}
                                         </div>
                                     {% endif %}
