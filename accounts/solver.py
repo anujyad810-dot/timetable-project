@@ -1,3 +1,4 @@
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
@@ -6,6 +7,7 @@ from django.db import transaction
 from ortools.sat.python import cp_model
 
 from .models import Room, ScheduleSettings, ScheduleSlot, TimetableEntry
+from .sync import backfill_legacy_assignments
 from .schedule_config import (
     DAYS_5,
     DAYS_6,
@@ -354,14 +356,17 @@ def diagnose_infeasibility(
                 f"(max {slots_per_week} slots across {num_days} days)."
             )
 
+    # Each 2-hr lab needs at most 2 slots/day when <=5 labs, or ceil(L/days) when >5 labs.
     seen_sec_lab = set()
     for (sec_key, _sub), lab_cnt in section_labs.items():
-        if lab_cnt > num_days * max_labs_per_day and sec_key not in seen_sec_lab:
+        # A 5-day week has 2 non-overlapping lab windows/day (morning + afternoon)
+        max_possible_per_day = 2
+        if lab_cnt > num_days * max_possible_per_day and sec_key not in seen_sec_lab:
             seen_sec_lab.add(sec_key)
             br, sem, sec = sec_key
             issues.append(
                 f"Lab limit conflict: {br} Sem {sem} Sec {sec} has {lab_cnt} lab sessions, "
-                f"exceeding max {num_days * max_labs_per_day} ({max_labs_per_day}/day × {num_days} days)."
+                f"exceeding max {num_days * max_possible_per_day} ({max_possible_per_day}/day × {num_days} days)."
             )
 
     for rid, hrs in pinned_room_hours.items():
@@ -455,6 +460,9 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                 "assigned_room",
             ).all()
         )
+
+    # Reconcile any pre-upgrade legacy rows / stale unpaired ScheduleSlots before solving
+    backfill_legacy_assignments()
 
     settings_obj = ScheduleSettings.get_solo()
     max_labs_per_day = settings_obj.max_labs_per_day
@@ -592,12 +600,21 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                     )
 
     seen_daily_lab = set()
-    for (sec_key, _sub, day), req_ids in section_day_labs.items():
-        if len(req_ids) > max_labs_per_day and (sec_key, day) not in seen_daily_lab:
+    # Compute total lab sessions per (sec_key, sub) so >5 labs in 5 days cleanly allows ceil(L / num_days) per day
+    total_labs_by_sec = defaultdict(set)
+    for (sec_key, sub, day), req_ids in section_day_labs.items():
+        for rid in req_ids:
+            total_labs_by_sec[(sec_key, sub)].add((rid, day))
+
+    num_active_days = max(1, len(days))
+    for (sec_key, sub, day), req_ids in section_day_labs.items():
+        total_sec_labs = len(total_labs_by_sec[(sec_key, sub)])
+        allowed_today = max(max_labs_per_day, math.ceil(total_sec_labs / num_active_days))
+        if len(req_ids) > allowed_today and (sec_key, day) not in seen_daily_lab:
             seen_daily_lab.add((sec_key, day))
             br, sem, sec = sec_key
             daily_lab_limit_violations.append(
-                f"{br}-{sem}{sec} has {len(req_ids)} labs on {day} (max {max_labs_per_day})."
+                f"{br}-{sem}{sec} has {len(req_ids)} labs on {day} (max {allowed_today})."
             )
 
     seen_gap = set()
@@ -802,6 +819,9 @@ def solve_global_timetable(
       7. NEC Rule (1 hr/wk synchronized across all branches of a year on a unique fixed day)
       8. Paired-Section Lab Rule (Sections A & B run labs simultaneously with different subjects)
     """
+    # Reconcile any pre-upgrade legacy rows / stale unpaired ScheduleSlots before solving
+    backfill_legacy_assignments()
+
     settings_obj = ScheduleSettings.get_solo()
     days = get_active_days(include_saturday)
     max_labs_per_day = settings_obj.max_labs_per_day
@@ -1128,9 +1148,28 @@ def solve_global_timetable(
         if len(occ_list) > 1:
             model.Add(sum(occ_list) <= 1)
 
-    for lab_list in sec_day_labs.values():
+    # HARD CONSTRAINT: Max Labs Per Day Per Section
+    # Default is 1 lab/day; if a section has >5 labs in a 5-day week (e.g. 6+ labs),
+    # automatically scale daily cap to ceil(total_labs / num_days) and minimize days with >1 lab.
+    sec_total_lab_sessions = defaultdict(int)
+    for e in entries:
+        if e.subject.type == "LAB" and e.effective_hours > 0:
+            sec_key = (e.branch, e.semester, e.section)
+            sessions = max(1, e.effective_hours // 2)
+            if e.batch in ("ALL", "A"):
+                sec_total_lab_sessions[(sec_key, "A")] += sessions
+            if e.batch in ("ALL", "B"):
+                sec_total_lab_sessions[(sec_key, "B")] += sessions
+
+    for (sec_key, sub_batch, d_idx), lab_list in sec_day_labs.items():
+        total_labs = sec_total_lab_sessions[(sec_key, sub_batch)]
+        sec_daily_cap = max(max_labs_per_day, math.ceil(total_labs / max(1, num_days)))
+        if len(lab_list) > sec_daily_cap:
+            model.Add(sum(lab_list) <= sec_daily_cap)
         if len(lab_list) > max_labs_per_day:
-            model.Add(sum(lab_list) <= max_labs_per_day)
+            extra_labs = model.NewIntVar(0, len(lab_list), f"extra_lab_{sec_key[0]}_{sec_key[1]}_{sec_key[2]}_{sub_batch}_{d_idx}")
+            model.Add(extra_labs >= sum(lab_list) - max_labs_per_day)
+            objective_terms.append(-30 * extra_labs)
 
     # HARD CONSTRAINT: Paired-Section Labs (same day & slot, different subjects)
     for _br, _sem, _sec_a, _sec_b, labs_a, labs_b in paired_groups:

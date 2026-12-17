@@ -24,7 +24,7 @@ from .models import (
     Teacher,
     TimetableEntry,
 )
-from .sync import sync_branch_semester_to_sections
+from .sync import backfill_legacy_assignments, sync_branch_semester_to_sections
 from .solver import (
     DISPLAY_SLOTS,
     LUNCH_SLOT,
@@ -180,6 +180,7 @@ def program_select(request):
 
 @teacher_required
 def teacher_input(request):
+    backfill_legacy_assignments()
     semester = request.session.get("semester")
     branch = request.session.get("branch")
     if not request.session.get("section"):
@@ -222,6 +223,14 @@ def teacher_input(request):
             )
             if not is_nec_subj and not teacher_id:
                 messages.error(request, f"Primary teacher is required for '{subj.name}'.")
+                return redirect("teacher_input")
+
+            block_dur = 2 if subj.type == "LAB" else max(1, subj.session_duration)
+            if block_dur == 2 and duration % 2 != 0:
+                messages.error(
+                    request,
+                    f"'{subj.name}' runs in 2-hour contiguous blocks; weekly hours must be an even number (2, 4, or 6).",
+                )
                 return redirect("teacher_input")
 
             rm_a = get_object_or_404(Room, pk=room_id) if room_id else None
@@ -579,6 +588,7 @@ def download_timetable_pdf(request):
 
 @teacher_required
 def admin_panel(request):
+    backfill_legacy_assignments()
     tab = request.GET.get("tab", "overview")
     settings_obj = ScheduleSettings.get_solo()
 
@@ -625,6 +635,11 @@ def admin_panel(request):
                 for diag in res.diagnostics:
                     messages.error(request, diag)
             return redirect("/admin-panel/?tab=audit")
+
+        if action == "clear_schedules":
+            deleted_count, _ = ScheduleSlot.objects.all().delete()
+            messages.success(request, f"Cleared {deleted_count} published schedule slots.")
+            return redirect("/admin-panel/?tab=overview")
 
         if action == "load_default_mappings":
             from seed_data import seed_recommended_mappings
@@ -897,6 +912,15 @@ def admin_assignment_save(request):
             )
             if not is_nec_subj and not teacher_id:
                 messages.error(request, f"Primary Faculty is required for '{subj.name}'.")
+                return redirect("/admin-panel/?tab=assignments")
+
+            block_dur = 2 if subj.type == "LAB" else max(1, subj.session_duration)
+            eff_hrs = weekly_hours_val if weekly_hours_val is not None else subj.weekly_lectures
+            if block_dur == 2 and eff_hrs % 2 != 0:
+                messages.error(
+                    request,
+                    f"'{subj.name}' runs in 2-hour contiguous blocks; weekly hours must be an even number (2, 4, or 6).",
+                )
                 return redirect("/admin-panel/?tab=assignments")
 
             rm_a = get_object_or_404(Room, pk=room_id) if room_id else None

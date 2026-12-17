@@ -33,7 +33,7 @@
         @media (min-width: 680px) {
             .field.wide { grid-column: span 2; }
         }
-        .alert-msg { padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 0.9rem; font-weight: 500; }
+        .alert-msg { padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 0.9rem; font-weight: 500; white-space: pre-line; line-height: 1.5; }
         .alert-msg.success { background: #e8f5e9; color: #1b5e20; border-left: 4px solid #2e7d32; }
         .alert-msg.error { background: #ffebee; color: #b71c1c; border-left: 4px solid #c62828; }
         .mini-btn { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #fff; margin: 2px; }
@@ -90,6 +90,11 @@
                     {% csrf_token %}
                     <input type="hidden" name="action" value="generate_all">
                     <button type="submit" class="btn-pill green">Generate Timetable</button>
+                </form>
+                <form method="post" action="{% url 'admin_panel' %}" style="display:inline; padding:0;" onsubmit="return confirm('Clear all published timetable slots?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="clear_schedules">
+                    <button type="submit" class="btn-pill" style="background:#f39c12;">Clear Schedules</button>
                 </form>
                 <a href="{% url 'program_select' %}" class="btn-pill blue">Select Section</a>
                 <a href="{% url 'teacher_logout' %}" class="btn-pill red">Logout ({{ request.user.username }})</a>

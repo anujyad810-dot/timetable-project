@@ -4,6 +4,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from accounts.models import (
+    Branch,
     BranchSemesterAssignment,
     Room,
     ScheduleSettings,
@@ -353,3 +354,95 @@ class TimetableSystemTestCase(TestCase):
         pdf_resp = client.get(reverse("download_pdf"))
         self.assertEqual(pdf_resp.status_code, 200)
         self.assertEqual(pdf_resp["Content-Type"], "application/pdf")
+
+    def test_more_than_five_labs_allows_multiple_labs_per_day_and_passes_audit(self):
+        seed_all(reset=True, include_mappings=False)
+        csd_branch = Branch.objects.get(name="CSD")
+        teachers = list(Teacher.objects.filter(department="CSD")[:7])
+
+        # Create 6 distinct 2-hour labs in CSD Sem 1 (> 5 labs in a 5-day week)
+        extra_labs = [
+            ("CSD1-L4", "Extra Lab 4"),
+            ("CSD1-L5", "Extra Lab 5"),
+            ("CSD1-L6", "Extra Lab 6"),
+        ]
+        for code, name in extra_labs:
+            Subject.objects.create(
+                branch=csd_branch,
+                semester_id=1,
+                code=code,
+                name=name,
+                short_code=code,
+                type="LAB",
+                weekly_lectures=2,
+                session_duration=2,
+            )
+
+        lab_subjs = list(Subject.objects.filter(branch=csd_branch, semester_id=1, type="LAB"))
+        self.assertEqual(len(lab_subjs), 6)
+        for idx, subj in enumerate(lab_subjs):
+            BranchSemesterAssignment.objects.create(
+                branch="CSD",
+                semester=1,
+                subject=subj,
+                teacher=teachers[idx],
+                weekly_hours=2,
+            )
+
+        # Add 3 Theory courses + 1 NEC so each section has realistic load (12+9+1 = 22h)
+        for idx, subj in enumerate(Subject.objects.filter(branch=csd_branch, semester_id=1, type="THEORY")[:3]):
+            BranchSemesterAssignment.objects.create(
+                branch="CSD",
+                semester=1,
+                subject=subj,
+                teacher=teachers[(idx + 4) % len(teachers)],
+                weekly_hours=3,
+            )
+
+        from accounts.sync import sync_branch_semester_to_sections
+        sync_branch_semester_to_sections(branch="CSD", semester=1)
+
+        res = solve_global_timetable(branch="CSD", semester=1, section="A", time_limit_seconds=12.0)
+        self.assertTrue(res.success, msg=f"Failed with >5 labs: {res.message} | {res.diagnostics}")
+        audit = audit_schedule(raise_on_error=True)
+        self.assertTrue(audit["is_valid"])
+        self.assertEqual(audit["daily_lab_limit_violations"], [])
+        self.assertEqual(audit["paired_lab_violations"], [])
+        self.assertEqual(audit["mid_day_gaps"], [])
+
+        # Confirm 6 lab sessions were spread across 5 days (max 2 on any single day)
+        day_lab_counts = defaultdict(set)
+        for sl in ScheduleSlot.objects.filter(
+            requirement__branch="CSD", requirement__semester=1, requirement__section="A", requirement__subject__type="LAB"
+        ).select_related("requirement"):
+            day_lab_counts[sl.day].add(sl.requirement.subject_id)
+        self.assertEqual(sum(len(v) for v in day_lab_counts.values()), 6)
+        self.assertEqual(max(len(v) for v in day_lab_counts.values()), 2)
+
+    def test_stale_unpaired_legacy_slots_reconciled_on_solve(self):
+        seed_all(reset=True, include_mappings=False)
+        # Simulate stale legacy CSD Sem 1 Sec A lab slot left in DB before single-input upgrade
+        s_lab_csd1 = Subject.objects.get(branch__name="CSD", semester_id=1, code="29261106")
+        t_csd = Teacher.objects.get(name="Dr. Rohit Agrawal")
+        lab_room = Room.objects.get(room_name="PL1-LAB")
+        legacy_entry = TimetableEntry.objects.create(
+            branch="CSD", semester=1, section="A", subject=s_lab_csd1, teacher=t_csd, batch="ALL", weekly_hours=2
+        )
+        ScheduleSlot.objects.create(requirement=legacy_entry, assigned_room=lab_room, day="Monday", time_slot=TEACHING_SLOTS[0])
+        ScheduleSlot.objects.create(requirement=legacy_entry, assigned_room=lab_room, day="Monday", time_slot=TEACHING_SLOTS[1])
+
+        # Now add valid single-input CSD Sem 3 mappings and solve CSD Sem 3
+        s_th = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252102")
+        s_l1 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252106")
+        s_l2 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252107")
+        t1 = Teacher.objects.get(name="Dr. Gagandeep Kaur")
+        t2 = Teacher.objects.get(name="Dr. Nishant Jain")
+        for subj, t, hrs in [(s_th, t1, 3), (s_l1, t1, 2), (s_l2, t2, 2)]:
+            BranchSemesterAssignment.objects.create(branch="CSD", semester=3, subject=subj, teacher=t, weekly_hours=hrs)
+
+        from accounts.sync import sync_branch_semester_to_sections
+        sync_branch_semester_to_sections(branch="CSD", semester=3)
+
+        res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=10.0)
+        self.assertTrue(res.success, msg=f"Stale legacy slots blocked solve: {res.message} | {res.diagnostics}")
+        self.assertEqual(res.audit["total_clashes"], 0)
