@@ -144,21 +144,36 @@ class BranchSemesterAssignment(models.Model):
     branch = models.CharField(max_length=50)
     semester = models.IntegerField()
     subject = models.ForeignKey(Subject, on_delete=models.CASCADE)
-    teacher = models.ForeignKey(Teacher, on_delete=models.CASCADE)
+    teacher = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        help_text="Required for Theory/Lab/Project; optional for activity-based NEC.",
+    )
     lab_instructor = models.ForeignKey(
         Teacher,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
         related_name="branch_lab_assistants",
-        help_text="Optional Section B / co-instructor to prevent simultaneous lab or NEC teacher clashes.",
+        help_text="Optional Section B / co-instructor to prevent simultaneous lab teacher clashes.",
     )
     room = models.ForeignKey(
         Room,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        help_text="Optional pinned room; leave blank for OR-Tools auto-assignment.",
+        related_name="branch_sec_a_assignments",
+        help_text="Optional room for Section A (or shared lab); leave blank for OR-Tools auto-assignment.",
+    )
+    room_sec_b = models.ForeignKey(
+        Room,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="branch_sec_b_assignments",
+        help_text="Optional classroom for Section B (Theory); leave blank for OR-Tools auto-assignment.",
     )
     weekly_hours = models.PositiveIntegerField(
         null=True,
@@ -177,7 +192,8 @@ class BranchSemesterAssignment(models.Model):
         return self.weekly_hours if self.weekly_hours is not None else self.subject.weekly_lectures
 
     def __str__(self):
-        return f"{self.branch}-Sem{self.semester} | {self.subject.short_code or self.subject.code} ({self.teacher.name})"
+        t_label = self.teacher.name if self.teacher else "Activity Based"
+        return f"{self.branch}-Sem{self.semester} | {self.subject.short_code or self.subject.code} ({t_label})"
 
 
 # --- PHASE 1B: SECTION-LEVEL REQUIREMENTS (Auto-Synced for A & B) ---
@@ -189,7 +205,9 @@ class TimetableEntry(models.Model):
     ]
 
     subject = models.ForeignKey(Subject, on_delete=models.CASCADE)
-    teacher = models.ForeignKey(Teacher, on_delete=models.CASCADE)
+    teacher = models.ForeignKey(
+        Teacher, on_delete=models.SET_NULL, null=True, blank=True
+    )
     lab_instructor = models.ForeignKey(
         Teacher,
         on_delete=models.SET_NULL,
@@ -259,9 +277,10 @@ class TimetableEntry(models.Model):
         )
 
     def __str__(self):
+        t_label = self.effective_teacher.name if self.effective_teacher else "Activity Based"
         return (
             f"{self.branch}-{self.semester}{self.section} | "
-            f"{self.subject.short_code or self.subject.name} ({self.teacher.name})"
+            f"{self.subject.short_code or self.subject.name} ({t_label})"
         )
 
 

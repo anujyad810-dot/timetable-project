@@ -219,7 +219,7 @@ def _validate_nec_entries(
     nec_day_map: Dict[int, str],
     nec_slot: str,
 ) -> List[str]:
-    """Validates NEC configuration, durations, teacher availability, and non-overlapping NEC instructors."""
+    """Validates NEC configuration, durations, teacher availability, and non-overlapping instructors."""
     active_years = sorted({get_year_for_semester(e.semester) for e in entries})
     errors = validate_nec_config(nec_day_map, nec_slot, days, active_years=active_years)
     if errors:
@@ -227,21 +227,30 @@ def _validate_nec_entries(
 
     nec_teachers_by_year = defaultdict(list)
     for e in entries:
+        eff_teacher = e.effective_teacher
         if not e.is_nec_entry:
+            if eff_teacher is None:
+                errors.append(
+                    f"Missing teacher for {e.branch}-{e.semester}{e.section} '{e.subject.name}': "
+                    "non-NEC subjects require a primary teacher."
+                )
             continue
         if e.effective_hours != 1:
             errors.append(
                 f"NEC duration error for {e.branch}-{e.semester}{e.section} '{e.subject.name}': "
                 f"NEC must be 1 hour/week (currently {e.effective_hours})."
             )
+        if eff_teacher is None:
+            # Activity-based NEC: teacher is optional
+            continue
         yr = get_year_for_semester(e.semester)
         nec_day = nec_day_map[yr]
-        if (nec_day, nec_slot) in _teacher_unavailable_set(e.effective_teacher):
+        if (nec_day, nec_slot) in _teacher_unavailable_set(eff_teacher):
             errors.append(
-                f"NEC teacher unavailability: '{e.effective_teacher.name}' is marked unavailable during "
+                f"NEC teacher unavailability: '{eff_teacher.name}' is marked unavailable during "
                 f"Year {yr} NEC slot ({nec_day} {nec_slot})."
             )
-        nec_teachers_by_year[(yr, e.effective_teacher_id)].append(e)
+        nec_teachers_by_year[(yr, eff_teacher.id)].append(e)
 
     for (yr, _tid), group in nec_teachers_by_year.items():
         if len(group) > 1:
@@ -249,7 +258,7 @@ def _validate_nec_entries(
             secs = ", ".join(f"{g.branch}-{g.semester}{g.section}" for g in group)
             errors.append(
                 f"NEC teacher conflict for Year {yr} ({nec_day_map[yr]} {nec_slot}): '{tname}' is assigned to "
-                f"multiple simultaneous NEC sections ({secs}). Smallest fix: assign distinct faculty per section."
+                f"multiple simultaneous NEC sections ({secs}). Smallest fix: leave NEC teacher unassigned (activity-based) or assign distinct mentors."
             )
 
     return errors
@@ -300,8 +309,9 @@ def diagnose_infeasibility(
             issues.append(room_err)
 
         tid = entry.effective_teacher_id
-        teacher_hours[tid] += hours
-        teacher_objs[tid] = entry.effective_teacher
+        if tid is not None:
+            teacher_hours[tid] += hours
+            teacher_objs[tid] = entry.effective_teacher
 
         sec_key = (entry.branch, entry.semester, entry.section)
         if entry.batch in ("ALL", "A"):
@@ -487,7 +497,8 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
             lunch_violations.append(f"{req} scheduled in invalid/lunch slot {day} {ts}")
 
         eff_tid = req.effective_teacher_id
-        by_teacher[(eff_tid, day, ts)].append(slot)
+        if eff_tid is not None:
+            by_teacher[(eff_tid, day, ts)].append(slot)
 
         if room:
             by_room[(room.id, day, ts)].append(slot)
@@ -499,7 +510,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                 room_type_violations.append(
                     f"LAB '{req.subject.name}' in THEORY room '{room.room_name}' on {day} {ts}"
                 )
-        else:
+        elif not req.is_nec_entry:
             room_type_violations.append(f"Missing room assignment for {req} on {day} {ts}")
 
         sec_key = (req.branch, req.semester, req.section)
@@ -737,6 +748,9 @@ def _assign_rooms_stage2(
                 obj_terms.append(score * v)
 
         if not cand_vars:
+            if entry.is_nec_entry and entry.room is None:
+                session_room_vars.append((sess, []))
+                continue
             return None
 
         model.Add(sum(v for _, v in cand_vars) == 1)
@@ -759,7 +773,10 @@ def _assign_rooms_stage2(
 
     output = []
     for sess, cand_vars in session_room_vars:
-        chosen_room_id = next(rid for rid, v in cand_vars if solver.Value(v) == 1)
+        if not cand_vars:
+            chosen_room_id = None
+        else:
+            chosen_room_id = next(rid for rid, v in cand_vars if solver.Value(v) == 1)
         for s_occ in sess["slots"]:
             output.append((sess["entry"].id, sess["d_idx"], s_occ, chosen_room_id))
     return output
@@ -878,7 +895,8 @@ def solve_global_timetable(
         s_idx = slot_to_idx.get(ls.time_slot)
         if d_idx is None or s_idx is None:
             continue
-        locked_teacher_busy.add((ls.requirement.effective_teacher_id, d_idx, s_idx))
+        if ls.requirement.effective_teacher_id is not None:
+            locked_teacher_busy.add((ls.requirement.effective_teacher_id, d_idx, s_idx))
         rm = ls.room_obj
         if rm:
             locked_room_busy.add((rm.id, d_idx, s_idx))
@@ -916,8 +934,8 @@ def solve_global_timetable(
 
     for entry in entries:
         eff_teacher = entry.effective_teacher
-        eff_tid = eff_teacher.id
-        t_blocked = _teacher_unavailable_set(eff_teacher)
+        eff_tid = eff_teacher.id if eff_teacher else None
+        t_blocked = _teacher_unavailable_set(eff_teacher) if eff_teacher else set()
         sec_key = (entry.branch, entry.semester, entry.section)
         yr = get_year_for_semester(entry.semester)
         yr_nec_d_idx = nec_day_idx_by_year.get(yr)
@@ -927,7 +945,7 @@ def solve_global_timetable(
         if entry.is_nec_entry:
             d_idx = day_to_idx[nec_day_map[yr]]
             s_idx = nec_slot_idx
-            if (eff_tid, d_idx, s_idx) in locked_teacher_busy:
+            if eff_tid is not None and (eff_tid, d_idx, s_idx) in locked_teacher_busy:
                 return SolveResult(
                     success=False,
                     status_name="PRECHECK_INFEASIBLE",
@@ -945,8 +963,9 @@ def solve_global_timetable(
             x_vars[(entry.id, d_idx, s_idx)] = var
             model.Add(var == 1)
 
-            teacher_occ[(eff_tid, d_idx, s_idx)].append(var)
-            teacher_day_occ[(eff_tid, d_idx)].append(var)
+            if eff_tid is not None:
+                teacher_occ[(eff_tid, d_idx, s_idx)].append(var)
+                teacher_day_occ[(eff_tid, d_idx)].append(var)
             if pinned:
                 pinned_room_occ[(pinned.id, d_idx, s_idx)].append(var)
             if entry.batch in ("ALL", "A"):
@@ -958,7 +977,8 @@ def solve_global_timetable(
                 theory_pool_occ[(d_idx, s_idx)].append(var)
             elif pinned and pinned.room_type == "LAB":
                 lab_pool_occ[(d_idx, s_idx)].append(var)
-            total_pool_occ[(d_idx, s_idx)].append(var)
+            if pinned or eff_tid is not None:
+                total_pool_occ[(d_idx, s_idx)].append(var)
             continue
 
         if entry.session_block_hours == 2:
@@ -1138,7 +1158,12 @@ def solve_global_timetable(
     # HARD CONSTRAINT 4c: Shared-teacher 2-hour Project/Workshop sessions for Sec A & B go on different days
     shared_two_hr_groups = defaultdict(list)
     for e in entries:
-        if e.session_block_hours == 2 and e.subject.type != "LAB" and e.batch == "ALL":
+        if (
+            e.session_block_hours == 2
+            and e.subject.type != "LAB"
+            and e.batch == "ALL"
+            and e.effective_teacher_id is not None
+        ):
             shared_two_hr_groups[(e.branch, e.semester, e.subject_id, e.effective_teacher_id)].append(e)
     for group in shared_two_hr_groups.values():
         if len(group) > 1:
@@ -1203,7 +1228,11 @@ def solve_global_timetable(
                 model.Add(sum(total_pool_occ[(d_idx, s_idx)]) <= max(0, all_cap))
 
     # Soft teacher daily load cap
-    teacher_map = {e.effective_teacher_id: e.effective_teacher for e in entries}
+    teacher_map = {
+        e.effective_teacher_id: e.effective_teacher
+        for e in entries
+        if e.effective_teacher_id is not None
+    }
     for (tid, d_idx), day_occ in teacher_day_occ.items():
         cap = teacher_map[tid].max_hours_per_day
         if len(day_occ) > cap:

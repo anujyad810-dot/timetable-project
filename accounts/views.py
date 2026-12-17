@@ -204,38 +204,59 @@ def teacher_input(request):
 
         if action == "add":
             subject_id = request.POST.get("subject")
-            teacher_id = request.POST.get("teacher_id")
+            teacher_id = request.POST.get("teacher_id") or None
             lab_instructor_id = request.POST.get("lab_instructor_id") or None
             room_id = request.POST.get("room_id") or None
+            room_sec_b_id = request.POST.get("room_sec_b_id") or None
             duration = int(request.POST.get("duration") or 1)
 
-            if subject_id and teacher_id:
-                subj = get_object_or_404(Subject, pk=subject_id)
-                rm = get_object_or_404(Room, pk=room_id) if room_id else None
+            if not subject_id:
+                messages.error(request, "Please select a subject.")
+                return redirect("teacher_input")
 
+            subj = get_object_or_404(Subject, pk=subject_id)
+            is_nec_subj = bool(
+                subj.is_nec
+                or "NEC" in (subj.short_code or "").upper()
+                or subj.code.upper().endswith("-NEC")
+            )
+            if not is_nec_subj and not teacher_id:
+                messages.error(request, f"Primary teacher is required for '{subj.name}'.")
+                return redirect("teacher_input")
+
+            rm_a = get_object_or_404(Room, pk=room_id) if room_id else None
+            rm_b = (
+                get_object_or_404(Room, pk=room_sec_b_id)
+                if (room_sec_b_id and subj.type != "LAB")
+                else None
+            )
+
+            for sec_lbl, rm in (("Section A", rm_a), ("Section B", rm_b)):
                 if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
                     messages.error(
                         request,
-                        f"Room type mismatch: {subj.name} ({subj.type}) cannot be pinned to {rm.room_name} ({rm.room_type}).",
+                        f"Room type mismatch for {sec_lbl}: {subj.name} ({subj.type}) cannot be pinned to {rm.room_name} ({rm.room_type}).",
                     )
-                else:
-                    BranchSemesterAssignment.objects.update_or_create(
-                        branch=branch,
-                        semester=semester,
-                        subject=subj,
-                        defaults={
-                            "teacher_id": teacher_id,
-                            "lab_instructor_id": lab_instructor_id if (subj.type == "LAB" or subj.is_nec) else None,
-                            "room": rm,
-                            "weekly_hours": duration,
-                        },
-                    )
-                    sync_branch_semester_to_sections(branch=branch, semester=semester)
-                    messages.success(
-                        request,
-                        f"Saved {subj.name} ({duration} hrs/wk) for {branch} Sem {semester} and auto-synced to Section A & Section B.",
-                    )
-                return redirect("teacher_input")
+                    return redirect("teacher_input")
+
+            BranchSemesterAssignment.objects.update_or_create(
+                branch=branch,
+                semester=semester,
+                subject=subj,
+                defaults={
+                    "teacher_id": teacher_id,
+                    "lab_instructor_id": lab_instructor_id if (subj.type == "LAB" or is_nec_subj) else None,
+                    "room": rm_a,
+                    "room_sec_b": rm_b,
+                    "weekly_hours": duration,
+                },
+            )
+            sync_branch_semester_to_sections(branch=branch, semester=semester)
+            messages.success(
+                request,
+                f"Saved {subj.name} ({duration} hrs/wk) for {branch} Sem {semester} and auto-synced to Section A & Section B.",
+            )
+            return redirect("teacher_input")
 
         elif action == "delete_entry":
             entry_id = request.POST.get("entry_id")
@@ -279,7 +300,7 @@ def teacher_input(request):
 
     entries = (
         BranchSemesterAssignment.objects.filter(semester=semester, branch=branch)
-        .select_related("subject", "teacher", "lab_instructor", "room")
+        .select_related("subject", "teacher", "lab_instructor", "room", "room_sec_b")
         .order_by("subject__type", "subject__code")
     )
 
@@ -389,11 +410,12 @@ def timetable_view(request):
         for item in items:
             req = item.requirement
             rm = item.room_obj
-            room_name = rm.room_name if rm else "TBA"
+            room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
             batch_tag = f" [Batch {req.batch}]" if req.batch != "ALL" else ""
             short_lbl = req.subject.short_code or req.subject.code
+            teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
             lines.append(
-                f"{req.subject.name} ({short_lbl}){batch_tag}\n{req.effective_teacher.name}\n({room_name})"
+                f"{req.subject.name} ({short_lbl}){batch_tag}\n{teacher_line}\n({room_name})"
             )
             if req.is_nec_entry:
                 has_nec = True
@@ -512,10 +534,11 @@ def download_timetable_pdf(request):
                 for item in items:
                     req = item.requirement
                     rm = item.room_obj
-                    room_name = rm.room_name if rm else "TBA"
+                    room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
                     short_lbl = req.subject.short_code or req.subject.code
+                    teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
                     parts.append(
-                        f"<b>{req.subject.name}</b> ({short_lbl})<br/>{req.effective_teacher.name}<br/>({room_name})"
+                        f"<b>{req.subject.name}</b> ({short_lbl})<br/>{teacher_line}<br/>({room_name})"
                     )
                 row.append(Paragraph("<br/>---<br/>".join(parts), cell_style))
             else:
@@ -636,7 +659,7 @@ def admin_panel(request):
         subjects_qs = subjects_qs.filter(semester_id=int(filter_sem))
 
     assignments_qs = BranchSemesterAssignment.objects.select_related(
-        "subject", "teacher", "lab_instructor", "room"
+        "subject", "teacher", "lab_instructor", "room", "room_sec_b"
     ).all()
     if filter_branch:
         assignments_qs = assignments_qs.filter(branch=filter_branch)
@@ -648,7 +671,8 @@ def admin_panel(request):
     # Workload summary per teacher (across synced A & B entries)
     teacher_loads = defaultdict(int)
     for entry in TimetableEntry.objects.select_related("subject", "teacher", "lab_instructor"):
-        teacher_loads[entry.effective_teacher_id] += entry.effective_hours
+        if entry.effective_teacher_id is not None:
+            teacher_loads[entry.effective_teacher_id] += entry.effective_hours
     teacher_workload = [
         {"teacher": t, "hours": teacher_loads.get(t.id, 0)} for t in teachers
     ]
@@ -855,31 +879,50 @@ def admin_assignment_save(request):
         branch = request.POST.get("branch")
         semester = int(request.POST.get("semester") or 1)
         subject_id = request.POST.get("subject_id")
-        teacher_id = request.POST.get("teacher_id")
+        teacher_id = request.POST.get("teacher_id") or None
         lab_instructor_id = request.POST.get("lab_instructor_id") or None
         room_id = request.POST.get("room_id") or None
+        room_sec_b_id = request.POST.get("room_sec_b_id") or None
         weekly_hours = request.POST.get("weekly_hours")
         weekly_hours_val = int(weekly_hours) if weekly_hours else None
 
-        if not all([branch, subject_id, teacher_id]):
-            messages.error(request, "Department, Subject, and Faculty are required.")
+        if not all([branch, subject_id]):
+            messages.error(request, "Department and Subject are required.")
         else:
             subj = get_object_or_404(Subject, pk=subject_id)
-            rm = get_object_or_404(Room, pk=room_id) if room_id else None
-            eff_lab_inst = lab_instructor_id if (subj.type == "LAB" or subj.is_nec) else None
-            if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
-                messages.error(
-                    request,
-                    f"Room type mismatch: {subj.name} ({subj.type}) cannot be assigned to {rm.room_name} ({rm.room_type}).",
-                )
-            elif pk:
+            is_nec_subj = bool(
+                subj.is_nec
+                or "NEC" in (subj.short_code or "").upper()
+                or subj.code.upper().endswith("-NEC")
+            )
+            if not is_nec_subj and not teacher_id:
+                messages.error(request, f"Primary Faculty is required for '{subj.name}'.")
+                return redirect("/admin-panel/?tab=assignments")
+
+            rm_a = get_object_or_404(Room, pk=room_id) if room_id else None
+            rm_b = (
+                get_object_or_404(Room, pk=room_sec_b_id)
+                if (room_sec_b_id and subj.type != "LAB")
+                else None
+            )
+            eff_lab_inst = lab_instructor_id if (subj.type == "LAB" or is_nec_subj) else None
+            for sec_lbl, rm in (("Section A", rm_a), ("Section B", rm_b)):
+                if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
+                    messages.error(
+                        request,
+                        f"Room type mismatch for {sec_lbl}: {subj.name} ({subj.type}) cannot be assigned to {rm.room_name} ({rm.room_type}).",
+                    )
+                    return redirect("/admin-panel/?tab=assignments")
+
+            if pk:
                 bsa = get_object_or_404(BranchSemesterAssignment, pk=pk)
                 bsa.branch = branch
                 bsa.semester = semester
                 bsa.subject = subj
                 bsa.teacher_id = teacher_id
                 bsa.lab_instructor_id = eff_lab_inst
-                bsa.room = rm
+                bsa.room = rm_a
+                bsa.room_sec_b = rm_b
                 bsa.weekly_hours = weekly_hours_val
                 bsa.save()
                 sync_branch_semester_to_sections(branch=branch, semester=semester)
@@ -895,7 +938,8 @@ def admin_assignment_save(request):
                     defaults={
                         "teacher_id": teacher_id,
                         "lab_instructor_id": eff_lab_inst,
-                        "room": rm,
+                        "room": rm_a,
+                        "room_sec_b": rm_b,
                         "weekly_hours": weekly_hours_val,
                     },
                 )

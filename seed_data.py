@@ -216,7 +216,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSE", 1, "15261109"): ("Manisha Pathak", None),
     ("CSE", 1, "CSE1-MWS"): ("Yamini Richhariya", None),
     ("CSE", 1, "CSE1-IND"): ("Dr. Khushboo Agarwal", None),
-    ("CSE", 1, "CSE1-NEC"): ("Dr. Praphula Kumar Jain", "Mona Pandey Sharma"),
+    ("CSE", 1, "CSE1-NEC"): (None, None),
 
     # CSE Sem 3 (Year 2)
     ("CSE", 3, "15252101"): ("Dr. Ranjeet Kumar Singh", None),
@@ -232,7 +232,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSE", 3, "15252110"): ("Dr. Saurabh Agarwal", None),
     ("CSE", 3, "15252111"): ("Manisha Pathak", None),
     ("CSE", 3, "CSE3-MWS"): ("Dr. Smita Parte", None),
-    ("CSE", 3, "CSE3-NEC"): ("Yamini Richhariya", "Dr. Pooja Mishra"),
+    ("CSE", 3, "CSE3-NEC"): (None, None),
 
     # CSE Sem 5 (Year 3)
     ("CSE", 5, "15243101"): ("Amit Kumar Manjhvar", None),
@@ -247,7 +247,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSE", 5, "15243109"): ("Amit Kumar Manjhvar", None),
     ("CSE", 5, "15243110"): ("Dr. R. K. Gupta", None),
     ("CSE", 5, "15243112"): ("Dr. Saurabh Agarwal", None),
-    ("CSE", 5, "CSE5-NEC"): ("Amit Kumar Manjhvar", "Dr. Smita Parte"),
+    ("CSE", 5, "CSE5-NEC"): (None, None),
 
     # CSE Sem 7 (Year 4)
     ("CSE", 7, "3150701"): ("Dr. R. K. Gupta", None),
@@ -258,7 +258,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSE", 7, "CSE7-CPS"): ("Manisha Pathak", None),
     ("CSE", 7, "CSE7-PSC"): ("Dr. R. K. Gupta", None),
     ("CSE", 7, "CSE7-INT"): ("Dr. Khushboo Agarwal", None),
-    ("CSE", 7, "CSE7-NEC"): ("Dr. Manish Dixit", "Dr. R. K. Gupta"),
+    ("CSE", 7, "CSE7-NEC"): (None, None),
 
     # CSD Sem 1 (Year 1)
     ("CSD", 1, "29261101"): ("Jigyasa Mishra", None),
@@ -272,7 +272,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSD", 1, "29261108"): ("Dr. Praphula Kumar Jain", None),
     ("CSD", 1, "29261109"): ("Arti Ahirwar", None),
     ("CSD", 1, "CSD1-MWS"): ("Dr. Mahesh Parmar", None),
-    ("CSD", 1, "CSD1-NEC"): ("Dr. Rohit Agrawal", "Jigyasa Mishra"),
+    ("CSD", 1, "CSD1-NEC"): (None, None),
 
     # CSD Sem 3 (Year 2)
     ("CSD", 3, "29252101"): ("Dr. Kuldeep Narayan Tripathi", None),
@@ -287,7 +287,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSD", 3, "29252109"): ("Dr. Gagandeep Kaur", None),
     ("CSD", 3, "29252110"): ("Dr. Manojeet Roy", None),
     ("CSD", 3, "29252111"): ("Jigyasa Mishra", None),
-    ("CSD", 3, "29252114"): ("Dr. Kuldeep Narayan Tripathi", "Dr. Rahul Dubey"),
+    ("CSD", 3, "29252114"): (None, None),
 
     # CSD Sem 5 (Year 3)
     ("CSD", 5, "29243101"): ("Dr. Manojeet Roy", None),
@@ -302,7 +302,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSD", 5, "29243109"): ("Dr. Devesh Kumar Lal", None),
     ("CSD", 5, "29243110"): ("Dr. Manojeet Roy", None),
     ("CSD", 5, "29243112"): ("Dr. Kuldeep Narayan Tripathi", None),
-    ("CSD", 5, "CSD5-NEC"): ("Dr. Devesh Kumar Lal", "Dr. Manojeet Roy"),
+    ("CSD", 5, "CSD5-NEC"): (None, None),
 
     # CSD Sem 7 (Year 4)
     ("CSD", 7, "CSD7-DE2"): ("Dr. Mahesh Parmar", None),
@@ -313,7 +313,7 @@ TEACHING_ASSIGNMENTS = {
     ("CSD", 7, "CSD7-CPS"): ("Dr. Rahul Dubey", None),
     ("CSD", 7, "CSD7-PSC"): ("Dr. Gagandeep Kaur", None),
     ("CSD", 7, "CSD7-INT"): ("Dr. Kuldeep Narayan Tripathi", None),
-    ("CSD", 7, "CSD7-NEC"): ("Dr. Mahesh Parmar", "Dr. Nishant Jain"),
+    ("CSD", 7, "CSD7-NEC"): (None, None),
 }
 
 
@@ -334,9 +334,9 @@ def seed_recommended_mappings() -> int:
     created_entries = 0
     for (br_code, sem, code), (primary_name, co_name) in TEACHING_ASSIGNMENTS.items():
         subj = subject_map.get((br_code, sem, code))
-        teacher = teacher_map.get(primary_name)
+        teacher = teacher_map.get(primary_name) if primary_name else None
         co_inst = teacher_map.get(co_name) if co_name else None
-        if not subj or not teacher:
+        if not subj or (not subj.is_nec and not teacher):
             continue
 
         _, created = BranchSemesterAssignment.objects.update_or_create(
@@ -347,6 +347,7 @@ def seed_recommended_mappings() -> int:
                 "teacher": teacher,
                 "lab_instructor": co_inst,
                 "room": None,
+                "room_sec_b": None,
                 "weekly_hours": subj.weekly_lectures,
             },
         )

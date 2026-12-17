@@ -91,25 +91,30 @@ tr:last-child td { border-bottom: none; }
             <div class="selection-container">
                 <div class="select-card">
                     <h3>Subject</h3>
-                    <select name="subject" required>
+                    <select name="subject" id="ti_subject" onchange="updateTeacherInputFields()" required>
                         <option value="">Select Subject</option>
                         {% for sub in subjects %}
-                        <option value="{{ sub.id }}">{{ sub.code }} — {{ sub.name }} ({{ sub.type }}, {{ sub.weekly_lectures }}h)</option>
+                        <option value="{{ sub.id }}"
+                            data-type="{{ sub.type }}"
+                            data-hours="{{ sub.weekly_lectures }}"
+                            data-is-nec="{{ sub.is_nec|yesno:'true,false' }}">
+                            {{ sub.code }} — {{ sub.name }} ({{ sub.type }}, {{ sub.weekly_lectures }}h){% if sub.is_nec %} [NEC]{% endif %}
+                        </option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="select-card">
-                    <h3>Primary Teacher (Sec A &amp; B)</h3>
-                    <select name="teacher_id" required>
-                        <option value="">Select Teacher</option>
+                    <h3 id="ti_teacher_label">Primary Teacher (Sec A &amp; B)</h3>
+                    <select name="teacher_id" id="ti_teacher" required>
+                        <option value="" id="ti_teacher_blank">Select Teacher</option>
                         {% for t in teachers %}
                         <option value="{{ t.id }}">{{ t.name }} ({{ t.department|default:"MITS" }})</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="select-card">
-                    <h3>Sec B Lab / NEC Co-Instructor (Optional)</h3>
-                    <select name="lab_instructor_id">
+                    <h3>Sec B Lab Co-Instructor (Optional)</h3>
+                    <select name="lab_instructor_id" id="ti_lab_inst">
                         <option value="">Same as Primary Teacher</option>
                         {% for t in teachers %}
                         <option value="{{ t.id }}">{{ t.name }} ({{ t.department|default:"MITS" }})</option>
@@ -117,9 +122,18 @@ tr:last-child td { border-bottom: none; }
                     </select>
                 </div>
                 <div class="select-card">
-                    <h3>Room (Optional)</h3>
-                    <select name="room_id">
+                    <h3 id="ti_room_a_label">Room — Section A (Theory / Shared Lab)</h3>
+                    <select name="room_id" id="ti_room_a">
                         <option value="">Auto-Assign Optimal Room (OR-Tools)</option>
+                        {% for r in rooms %}
+                        <option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="select-card" id="ti_room_b_card">
+                    <h3>Room — Section B (Theory Classroom)</h3>
+                    <select name="room_sec_b_id" id="ti_room_b">
+                        <option value="" id="ti_room_b_blank">Auto-Assign Optimal Room (OR-Tools)</option>
                         {% for r in rooms %}
                         <option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>
                         {% endfor %}
@@ -127,7 +141,7 @@ tr:last-child td { border-bottom: none; }
                 </div>
                 <div class="select-card">
                     <h3>Hours (per week)</h3>
-                    <input type="number" name="duration" min="1" max="6" value="3" required>
+                    <input type="number" name="duration" id="ti_duration" min="1" max="6" value="3" required>
                 </div>
             </div>
 
@@ -150,7 +164,8 @@ tr:last-child td { border-bottom: none; }
                         <th>Block</th>
                         <th>Primary Teacher</th>
                         <th>Sec B Co-Inst</th>
-                        <th>Room</th>
+                        <th>Room (Sec A)</th>
+                        <th>Room (Sec B)</th>
                         <th>Hrs/Wk</th>
                         <th>Action</th>
                     </tr>
@@ -160,9 +175,10 @@ tr:last-child td { border-bottom: none; }
                         <td>{{ entry.subject.name }}</td>
                         <td>{{ entry.subject.type }}</td>
                         <td>{{ entry.subject.session_duration }} hr</td>
-                        <td>{{ entry.teacher.name }}</td>
+                        <td>{{ entry.teacher.name|default:"Activity Based (No Fixed Teacher)" }}</td>
                         <td>{{ entry.lab_instructor.name|default:"Shared" }}</td>
                         <td>{{ entry.room.room_name|default:"Auto (OR-Tools)" }}</td>
+                        <td>{% if entry.subject.type == "LAB" %}Shared Lab{% else %}{{ entry.room_sec_b.room_name|default:"Auto (OR-Tools)" }}{% endif %}</td>
                         <td>{{ entry.effective_hours }}</td>
                         <td>
                             <form method="post" style="display:inline; padding:0;">
@@ -174,7 +190,7 @@ tr:last-child td { border-bottom: none; }
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="9">No subjects assigned yet for {{ branch }} Semester {{ semester }}</td>
+                        <td colspan="10">No subjects assigned yet for {{ branch }} Semester {{ semester }}</td>
                     </tr>
                     {% endfor %}
                 </table>
@@ -182,5 +198,45 @@ tr:last-child td { border-bottom: none; }
         </div>
     </div>
 </div>
+<script>
+function updateTeacherInputFields() {
+    var sel = document.getElementById('ti_subject');
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.value) return;
+    var isNec = opt.getAttribute('data-is-nec') === 'true';
+    var stype = opt.getAttribute('data-type');
+    var hrs = opt.getAttribute('data-hours');
+
+    var teacherSel = document.getElementById('ti_teacher');
+    var teacherBlank = document.getElementById('ti_teacher_blank');
+    var teacherLbl = document.getElementById('ti_teacher_label');
+    if (isNec) {
+        teacherSel.required = false;
+        teacherBlank.textContent = 'No Fixed Teacher (Activity-Based NEC)';
+        teacherLbl.textContent = 'Teacher (Optional for NEC)';
+    } else {
+        teacherSel.required = true;
+        teacherBlank.textContent = 'Select Teacher';
+        teacherLbl.textContent = 'Primary Teacher (Sec A & B)';
+    }
+
+    var roomALbl = document.getElementById('ti_room_a_label');
+    var roomBSel = document.getElementById('ti_room_b');
+    var roomBBlank = document.getElementById('ti_room_b_blank');
+    if (stype === 'LAB') {
+        roomALbl.textContent = 'Shared Lab Room (Sec A & B)';
+        roomBSel.value = '';
+        roomBSel.disabled = true;
+        roomBBlank.textContent = 'Shared Lab Pool (Auto-Assigned)';
+    } else {
+        roomALbl.textContent = 'Room — Section A (Classroom)';
+        roomBSel.disabled = false;
+        roomBBlank.textContent = 'Auto-Assign Optimal Room (OR-Tools)';
+    }
+    if (hrs) {
+        document.getElementById('ti_duration').value = hrs;
+    }
+}
+</script>
 </body>
 </html>

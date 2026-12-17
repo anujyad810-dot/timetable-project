@@ -157,7 +157,7 @@ class TimetableSystemTestCase(TestCase):
             {"program": "B.Tech", "branch": "CSD", "semester": "3"},
         )
 
-        # Enter 2 labs + 1 theory + 1 project ONCE via teacher_input
+        # Enter 2 labs + 1 theory + 1 project + 1 NEC (WITHOUT teacher) ONCE via teacher_input
         t1 = Teacher.objects.get(name="Dr. Gagandeep Kaur")
         t2 = Teacher.objects.get(name="Dr. Nishant Jain")
         t3 = Teacher.objects.get(name="Dr. Manojeet Roy")
@@ -165,21 +165,68 @@ class TimetableSystemTestCase(TestCase):
         s_l1 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252106")
         s_l2 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252107")
         s_pr = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252110")
+        s_nec = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252114")
 
-        for subj, t, hrs in [(s_th, t1, 3), (s_l1, t1, 2), (s_l2, t2, 2), (s_pr, t3, 2)]:
+        room_a = Room.objects.get(room_name="LT2")
+        room_b = Room.objects.get(room_name="113B")
+
+        # Theory gets separate rooms for Sec A (LT2) and Sec B (113B)
+        client.post(
+            reverse("teacher_input"),
+            {
+                "action": "add",
+                "subject": s_th.id,
+                "teacher_id": t1.id,
+                "room_id": room_a.id,
+                "room_sec_b_id": room_b.id,
+                "duration": 3,
+            },
+        )
+        for subj, t, hrs in [(s_l1, t1, 2), (s_l2, t2, 2), (s_pr, t3, 2)]:
             client.post(
                 reverse("teacher_input"),
                 {"action": "add", "subject": subj.id, "teacher_id": t.id, "duration": hrs},
             )
+        # NEC submitted with NO teacher (activity-based)
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": s_nec.id, "teacher_id": "", "duration": 1},
+        )
+
+        # Non-NEC subject without teacher must be rejected
+        s_th2 = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252103")
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": s_th2.id, "teacher_id": "", "duration": 3},
+        )
+        self.assertFalse(BranchSemesterAssignment.objects.filter(subject=s_th2).exists())
 
         # Both Section A and Section B were populated automatically from the single input!
-        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3, section="A").count(), 4)
-        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3, section="B").count(), 4)
+        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3, section="A").count(), 5)
+        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3, section="B").count(), 5)
 
         gen_resp = client.post(reverse("teacher_input"), {"action": "generate"}, follow=True)
         self.assertEqual(gen_resp.status_code, 200)
-        self.assertTrue(ScheduleSlot.objects.filter(requirement__branch="CSD", requirement__semester=3, requirement__section="A").exists())
-        self.assertTrue(ScheduleSlot.objects.filter(requirement__branch="CSD", requirement__semester=3, requirement__section="B").exists())
+        self.assertContains(gen_resp, "Activity Based")
+
+        # Verify separate classrooms used for Theory Sec A (LT2) vs Sec B (113B)
+        th_a_slots = ScheduleSlot.objects.filter(
+            requirement__branch="CSD", requirement__semester=3, requirement__section="A", requirement__subject=s_th
+        ).select_related("assigned_room")
+        th_b_slots = ScheduleSlot.objects.filter(
+            requirement__branch="CSD", requirement__semester=3, requirement__section="B", requirement__subject=s_th
+        ).select_related("assigned_room")
+        self.assertEqual(th_a_slots.count(), 3)
+        self.assertEqual(th_b_slots.count(), 3)
+        self.assertTrue(all(s.assigned_room.room_name == "LT2" for s in th_a_slots))
+        self.assertTrue(all(s.assigned_room.room_name == "113B" for s in th_b_slots))
+
+        # Verify NEC ran with no fixed teacher on Tuesday 5-6 PM
+        nec_slots = ScheduleSlot.objects.filter(
+            requirement__branch="CSD", requirement__semester=3, requirement__subject=s_nec
+        ).select_related("requirement")
+        self.assertEqual(nec_slots.count(), 2)
+        self.assertTrue(all(s.requirement.teacher is None for s in nec_slots))
         audit_schedule(raise_on_error=True)
 
         # Simulate DB corruption post-copy: delete 1 lab from Section B and verify plain-language error

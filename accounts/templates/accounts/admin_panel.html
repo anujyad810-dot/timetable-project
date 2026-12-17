@@ -445,29 +445,37 @@
                     </div>
                     <div class="field">
                         <label>Subject</label>
-                        <select name="subject_id" id="a_subj" required>
+                        <select name="subject_id" id="a_subj" onchange="updateAdminAssignFields()" required>
                             {% for s in subjects %}
-                                <option value="{{ s.id }}">{{ s.branch.name|default:"GEN" }}-S{{ s.semester_id }} | {{ s.code }} {{ s.name }} ({{ s.type }}, {{ s.session_duration }}h)</option>
+                                <option value="{{ s.id }}" data-type="{{ s.type }}" data-is-nec="{{ s.is_nec|yesno:'true,false' }}">{{ s.branch.name|default:"GEN" }}-S{{ s.semester_id }} | {{ s.code }} {{ s.name }} ({{ s.type }}, {{ s.session_duration }}h){% if s.is_nec %} [NEC]{% endif %}</option>
                             {% endfor %}
                         </select>
                     </div>
                     <div class="field">
-                        <label>Primary Faculty (Sec A &amp; B)</label>
+                        <label id="a_teacher_label">Primary Faculty (Sec A &amp; B)</label>
                         <select name="teacher_id" id="a_teacher" required>
+                            <option value="" id="a_teacher_blank">Select Teacher</option>
                             {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
                         </select>
                     </div>
                     <div class="field">
-                        <label>Sec B Co-Instructor / Lab Asst (Optional)</label>
+                        <label>Sec B Lab Co-Instructor (Optional)</label>
                         <select name="lab_instructor_id" id="a_lab_inst">
                             <option value="">Same as Primary Faculty</option>
                             {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }} ({{ t.department }})</option>{% endfor %}
                         </select>
                     </div>
                     <div class="field">
-                        <label>Pinned Room (Optional)</label>
+                        <label id="a_room_label">Room — Section A (Theory / Shared Lab)</label>
                         <select name="room_id" id="a_room">
                             <option value="">Auto-Assign (OR-Tools)</option>
+                            {% for r in rooms %}<option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Room — Section B (Theory Classroom)</label>
+                        <select name="room_sec_b_id" id="a_room_b">
+                            <option value="" id="a_room_b_blank">Auto-Assign (OR-Tools)</option>
                             {% for r in rooms %}<option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>{% endfor %}
                         </select>
                     </div>
@@ -494,7 +502,7 @@
             </form>
             <div class="admin-table-wrap">
                 <table class="admin-table">
-                    <thead><tr><th>Branch-Sem</th><th>Subject</th><th>Type</th><th>Block</th><th>Primary Faculty</th><th>Sec B Co-Inst</th><th>Room</th><th>Hrs/Wk</th><th>Actions</th></tr></thead>
+                    <thead><tr><th>Branch-Sem</th><th>Subject</th><th>Type</th><th>Block</th><th>Primary Faculty</th><th>Sec B Co-Inst</th><th>Room (Sec A)</th><th>Room (Sec B)</th><th>Hrs/Wk</th><th>Actions</th></tr></thead>
                     <tbody>
                         {% for a in assignments %}
                         <tr>
@@ -502,13 +510,14 @@
                             <td>{{ a.subject.code }} — {{ a.subject.name }}</td>
                             <td>{{ a.subject.type }}</td>
                             <td>{{ a.subject.session_duration }} hr</td>
-                            <td>{{ a.teacher.name }}</td>
+                            <td>{{ a.teacher.name|default:"Activity Based (No Fixed Teacher)" }}</td>
                             <td>{{ a.lab_instructor.name|default:"Shared" }}</td>
                             <td>{{ a.room.room_name|default:"Auto" }}</td>
+                            <td>{% if a.subject.type == "LAB" %}Shared Lab{% else %}{{ a.room_sec_b.room_name|default:"Auto" }}{% endif %}</td>
                             <td>{{ a.effective_hours }}</td>
                             <td>
                                 <button type="button" class="mini-btn mini-edit"
-                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.subject_id }}', '{{ a.teacher_id }}', '{{ a.lab_instructor_id|default:'' }}', '{{ a.room_id|default:'' }}', '{{ a.effective_hours }}')">Edit</button>
+                                    onclick="editAssignment('{{ a.id }}', '{{ a.branch }}', '{{ a.semester }}', '{{ a.subject_id }}', '{{ a.teacher_id|default:'' }}', '{{ a.lab_instructor_id|default:'' }}', '{{ a.room_id|default:'' }}', '{{ a.room_sec_b_id|default:'' }}', '{{ a.effective_hours }}')">Edit</button>
                                 <form method="post" action="{% url 'admin_assignment_delete' a.id %}" style="display:inline; padding:0;">
                                     {% csrf_token %}
                                     <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -610,17 +619,53 @@
             document.getElementById('s_nec').checked = Boolean(isNec);
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
-        function editAssignment(id, br, sem, subjId, teacherId, labInstId, roomId, hrs) {
+        function updateAdminAssignFields() {
+            var sel = document.getElementById('a_subj');
+            if (!sel) return;
+            var opt = sel.options[sel.selectedIndex];
+            if (!opt) return;
+            var isNec = opt.getAttribute('data-is-nec') === 'true';
+            var stype = opt.getAttribute('data-type');
+            var tSel = document.getElementById('a_teacher');
+            var tBlank = document.getElementById('a_teacher_blank');
+            var tLbl = document.getElementById('a_teacher_label');
+            if (isNec) {
+                tSel.required = false;
+                tBlank.textContent = 'No Fixed Teacher (Activity-Based NEC)';
+                tLbl.textContent = 'Primary Faculty (Optional for NEC)';
+            } else {
+                tSel.required = true;
+                tBlank.textContent = 'Select Teacher';
+                tLbl.textContent = 'Primary Faculty (Sec A & B)';
+            }
+            var rALbl = document.getElementById('a_room_label');
+            var rBSel = document.getElementById('a_room_b');
+            var rBBlank = document.getElementById('a_room_b_blank');
+            if (stype === 'LAB') {
+                rALbl.textContent = 'Shared Lab Room (Sec A & B)';
+                rBSel.value = '';
+                rBSel.disabled = true;
+                rBBlank.textContent = 'Shared Lab Pool (Auto-Assigned)';
+            } else {
+                rALbl.textContent = 'Room — Section A (Classroom)';
+                rBSel.disabled = false;
+                rBBlank.textContent = 'Auto-Assign (OR-Tools)';
+            }
+        }
+        function editAssignment(id, br, sem, subjId, teacherId, labInstId, roomId, roomBId, hrs) {
             document.getElementById('a_id').value = id;
             document.getElementById('a_branch').value = br;
             document.getElementById('a_sem').value = sem;
             document.getElementById('a_subj').value = subjId;
+            updateAdminAssignFields();
             document.getElementById('a_teacher').value = teacherId;
             document.getElementById('a_lab_inst').value = labInstId;
             document.getElementById('a_room').value = roomId;
+            document.getElementById('a_room_b').value = roomBId;
             document.getElementById('a_hrs').value = hrs;
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
+        document.addEventListener('DOMContentLoaded', updateAdminAssignFields);
     </script>
 </body>
 </html>

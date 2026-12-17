@@ -14,10 +14,11 @@ def sync_branch_semester_to_sections(
     """
     Mirrors canonical single-input BranchSemesterAssignment rows into paired
     Section A and Section B TimetableEntry rows so coordinators never enter
-    section-wise duplicate data.
+    section-wise duplicate data, while allowing separate Theory classrooms
+    for Section A (room) and Section B (room_sec_b).
     """
     qs = BranchSemesterAssignment.objects.select_related(
-        "subject", "teacher", "lab_instructor", "room"
+        "subject", "teacher", "lab_instructor", "room", "room_sec_b"
     )
     if branch is not None:
         qs = qs.filter(branch=branch)
@@ -36,6 +37,12 @@ def sync_branch_semester_to_sections(
     for a in assignments:
         for sec in sections:
             co_instructor = a.lab_instructor if sec == sections[1] else None
+            if sec == sections[0]:
+                sec_room = a.room
+            else:
+                # Labs are shared (auto-assigned or shared lab), whereas Theory/Project classrooms differ by section
+                sec_room = None if a.subject.type == "LAB" else a.room_sec_b
+
             TimetableEntry.objects.update_or_create(
                 branch=a.branch,
                 semester=a.semester,
@@ -45,7 +52,7 @@ def sync_branch_semester_to_sections(
                 defaults={
                     "teacher": a.teacher,
                     "lab_instructor": co_instructor,
-                    "room": a.room,
+                    "room": sec_room,
                     "weekly_hours": a.weekly_hours,
                 },
             )
