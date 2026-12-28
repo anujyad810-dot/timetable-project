@@ -6,7 +6,14 @@ from typing import Dict, List, Optional, Set, Tuple
 from django.db import transaction
 from ortools.sat.python import cp_model
 
-from .models import Room, ScheduleSettings, ScheduleSlot, TimetableEntry
+from .models import Room, ScheduleSettings, ScheduleSlot, SchedulingRule, TimetableEntry
+from .rule_engine import (
+    compile_rules_for_entries,
+    ensure_default_policy_version,
+    parse_days_input,
+    parse_time_range_to_slot_indices,
+    rule_matches_entry,
+)
 from .sync import backfill_legacy_assignments
 from .schedule_config import (
     DAYS_5,
@@ -67,30 +74,30 @@ def _eligible_rooms_for_entry(
     all_rooms: List[Room],
 ) -> Tuple[List[Room], Optional[str]]:
     """
-    Enforces Room-Type Matching:
-      - THEORY -> only Lecture Classrooms
-      - LAB -> only Laboratories
-      - PROJECT_WORKSHOP / NEC -> pinned room if set, otherwise any available room
+    Enforces Room-Type Matching via Room.can_host_theory / Room.can_host_lab:
+      - THEORY -> rooms with can_host_theory=True
+      - LAB -> rooms with can_host_lab=True
+      - PROJECT_WORKSHOP / NEC -> pinned room if set, otherwise any active room
     """
     subj_type = entry.subject.type
     pinned = entry.room
 
     if subj_type == "THEORY":
         if pinned:
-            if pinned.room_type != "THEORY":
+            if not pinned.can_host_theory:
                 return [], (
                     f"Room type mismatch for {entry.branch}-{entry.semester}{entry.section} "
-                    f"'{entry.subject.name}': THEORY subject is pinned to LAB room '{pinned.room_name}'."
+                    f"'{entry.subject.name}': THEORY subject cannot be hosted in LAB-only room '{pinned.room_name}'."
                 )
             return [pinned], None
         return theory_rooms, None
 
     if subj_type == "LAB":
         if pinned:
-            if pinned.room_type != "LAB":
+            if not pinned.can_host_lab:
                 return [], (
                     f"Room type mismatch for {entry.branch}-{entry.semester}{entry.section} "
-                    f"'{entry.subject.name}': LAB subject is pinned to THEORY room '{pinned.room_name}'."
+                    f"'{entry.subject.name}': LAB subject cannot be hosted in THEORY-only room '{pinned.room_name}'."
                 )
             return [pinned], None
         return lab_rooms, None
@@ -426,6 +433,7 @@ def format_audit_report(audit: Dict) -> str:
         ("Mid-Day Student Gaps", audit["mid_day_gaps"]),
         ("NEC Rule Violations", audit["nec_violations"]),
         ("Paired-Section Lab Violations", audit["paired_lab_violations"]),
+        ("Policy Rule Violations", audit.get("rule_violations", [])),
     ]
     for label, errs in checks:
         lines.append(f"- {label}: {len(errs)}")
@@ -493,6 +501,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
     mid_day_gaps = []
     nec_violations = []
     paired_lab_violations = []
+    rule_violations = []
 
     for slot in slots:
         req = slot.requirement
@@ -510,13 +519,13 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
 
         if room:
             by_room[(room.id, day, ts)].append(slot)
-            if req.subject.type == "THEORY" and room.room_type != "THEORY":
+            if req.subject.type == "THEORY" and not room.can_host_theory:
                 room_type_violations.append(
-                    f"THEORY '{req.subject.name}' in LAB room '{room.room_name}' on {day} {ts}"
+                    f"THEORY '{req.subject.name}' in LAB-only room '{room.room_name}' on {day} {ts}"
                 )
-            elif req.subject.type == "LAB" and room.room_type != "LAB":
+            elif req.subject.type == "LAB" and not room.can_host_lab:
                 room_type_violations.append(
-                    f"LAB '{req.subject.name}' in THEORY room '{room.room_name}' on {day} {ts}"
+                    f"LAB '{req.subject.name}' in THEORY-only room '{room.room_name}' on {day} {ts}"
                 )
         elif not req.is_nec_entry:
             room_type_violations.append(f"Missing room assignment for {req} on {day} {ts}")
@@ -689,6 +698,62 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                                 f"both Sec {sec_a} and Sec {sec_b} scheduled the same lab subject simultaneously."
                             )
 
+    # Active HARD Policy Rules Audit
+    pv = settings_obj.active_policy_version or "2026-ODD"
+    hard_rules = list(
+        SchedulingRule.objects.select_related("teacher").filter(
+            policy_version=pv, is_active=True, strength="HARD"
+        )
+    )
+    req_day_counts = defaultdict(int)
+    for slot in slots:
+        req = slot.requirement
+        req_day_counts[(req.id, slot.day)] += 1
+        s_idx = TEACHING_SLOTS.index(slot.time_slot) if slot.time_slot in TEACHING_SLOTS else -1
+        for rule in hard_rules:
+            if rule.rule_type == "AUTO":
+                continue
+            if rule.rule_type == "BLOCK_TEACHER":
+                if rule.teacher_id and req.effective_teacher_id != rule.teacher_id:
+                    continue
+                if not rule_matches_entry(rule, req):
+                    continue
+            elif not rule_matches_entry(rule, req):
+                continue
+
+            r_days = parse_days_input(rule.allowed_days) or list(days)
+            r_slots, touches_lunch = parse_time_range_to_slot_indices(rule.time_range)
+            if rule.rule_type in ("PIN_DAYS", "PIN_DAY_AND_TIME") and rule.allowed_days:
+                allowed_d = set(parse_days_input(rule.allowed_days))
+                if allowed_d and slot.day not in allowed_d:
+                    rule_violations.append(
+                        f"Rule {rule.rule_code or rule.id}: {req} scheduled on {slot.day}, allowed {sorted(allowed_d)}."
+                    )
+            if rule.rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME") and r_slots:
+                if s_idx not in r_slots:
+                    rule_violations.append(
+                        f"Rule {rule.rule_code or rule.id}: {req} scheduled at {slot.time_slot}, outside pinned time {rule.time_range}."
+                    )
+            if rule.rule_type in ("BLOCK_SLOTS", "BLOCK_TEACHER"):
+                if r_slots:
+                    target_s = set(r_slots)
+                elif touches_lunch:
+                    # 13:00-14:00 is already enforced by LUNCH_SLOT; no teaching slots are blocked by this range
+                    target_s = set()
+                elif rule.rule_type == "BLOCK_TEACHER":
+                    target_s = set(range(len(TEACHING_SLOTS)))
+                else:
+                    target_s = set()
+                if slot.day in r_days and s_idx in target_s:
+                    rule_violations.append(
+                        f"Rule {rule.rule_code or rule.id}: {req} placed in blocked slot {slot.day} {slot.time_slot}."
+                    )
+            if rule.rule_type == "MAX_PER_DAY" and rule.max_per_day:
+                if req_day_counts[(req.id, slot.day)] > rule.max_per_day:
+                    rule_violations.append(
+                        f"Rule {rule.rule_code or rule.id}: {req} exceeded max {rule.max_per_day}/day on {slot.day}."
+                    )
+
     total_clashes = (
         len(teacher_clashes)
         + len(room_clashes)
@@ -700,6 +765,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
         + len(mid_day_gaps)
         + len(nec_violations)
         + len(paired_lab_violations)
+        + len(rule_violations)
     )
 
     audit = {
@@ -716,6 +782,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
         "mid_day_gaps": mid_day_gaps,
         "nec_violations": nec_violations,
         "paired_lab_violations": paired_lab_violations,
+        "rule_violations": rule_violations,
     }
     if raise_on_error and not audit["is_valid"]:
         raise ScheduleValidationError(format_audit_report(audit))
@@ -759,7 +826,9 @@ def _assign_rooms_stage2(
             score = 0
             if pref_room_id and rm.id == pref_room_id:
                 score += 100
-            elif entry.subject.type == "PROJECT_WORKSHOP" and rm.room_type == "THEORY":
+            elif entry.subject.type == "THEORY" and rm.room_type == "THEORY":
+                score += 20
+            elif entry.subject.type == "PROJECT_WORKSHOP" and rm.can_host_theory:
                 score += 5
             if score:
                 obj_terms.append(score * v)
@@ -828,9 +897,9 @@ def solve_global_timetable(
     nec_day_map = normalize_nec_day_map(settings_obj.nec_day_by_year)
     nec_slot = settings_obj.nec_time_slot or DEFAULT_NEC_TIME_SLOT
 
-    all_rooms = list(Room.objects.all())
-    theory_rooms = [r for r in all_rooms if r.room_type == "THEORY"]
-    lab_rooms = [r for r in all_rooms if r.room_type == "LAB"]
+    all_rooms = list(Room.objects.filter(is_active=True))
+    theory_rooms = [r for r in all_rooms if r.can_host_theory]
+    lab_rooms = [r for r in all_rooms if r.can_host_lab]
 
     if not theory_rooms or not lab_rooms:
         return SolveResult(
@@ -884,6 +953,12 @@ def solve_global_timetable(
     paired_groups, paired_errors = _validate_paired_labs(entries)
     pre_issues.extend(paired_errors)
 
+    policy_version = ensure_default_policy_version()
+    compiled_rules, active_rules, rule_errors = compile_rules_for_entries(
+        entries, days, policy_version=policy_version
+    )
+    pre_issues.extend(rule_errors)
+
     if pre_issues:
         return SolveResult(
             success=False,
@@ -921,9 +996,9 @@ def solve_global_timetable(
         if rm:
             locked_room_busy.add((rm.id, d_idx, s_idx))
             locked_total_used[(d_idx, s_idx)] += 1
-            if rm.room_type == "THEORY":
+            if rm.can_host_theory and not rm.can_host_lab:
                 locked_theory_used[(d_idx, s_idx)] += 1
-            elif rm.room_type == "LAB":
+            elif rm.can_host_lab and not rm.can_host_theory:
                 locked_lab_used[(d_idx, s_idx)] += 1
 
     # ---------------- STAGE 1: TIME-SLOT OPTIMIZATION ----------------
@@ -939,6 +1014,7 @@ def solve_global_timetable(
     pinned_room_occ = defaultdict(list)
     sec_batch_occ = defaultdict(list)
     sec_day_labs = defaultdict(list)
+    sec_theory_occ = defaultdict(list)  # (sec_key, d_idx, s_idx) -> [theory_vars]
 
     theory_pool_occ = defaultdict(list)
     lab_pool_occ = defaultdict(list)
@@ -961,10 +1037,20 @@ def solve_global_timetable(
         yr_nec_d_idx = nec_day_idx_by_year.get(yr)
         hours = entry.effective_hours
         pinned = entry.room
+        cr = compiled_rules[entry.id]
 
         if entry.is_nec_entry:
             d_idx = day_to_idx[nec_day_map[yr]]
             s_idx = nec_slot_idx
+            if (cr.allowed_days is not None and days[d_idx] not in cr.allowed_days) or (
+                cr.allowed_slots is not None and s_idx not in cr.allowed_slots
+            ) or ((days[d_idx], s_idx) in cr.hard_blocked_pairs):
+                return SolveResult(
+                    success=False,
+                    status_name="RULE_CONFLICT",
+                    message=f"NEC slot ({days[d_idx]} {nec_slot}) conflicts with a HARD rule on {entry.subject.name}.",
+                    diagnostics=[f"NEC {entry.branch}-{entry.semester}{entry.section} pinned to {days[d_idx]} {nec_slot} violates HARD rule."],
+                )
             if eff_tid is not None and (eff_tid, d_idx, s_idx) in locked_teacher_busy:
                 return SolveResult(
                     success=False,
@@ -1006,8 +1092,16 @@ def solve_global_timetable(
             is_lab_entry = entry.subject.type == "LAB"
             entry_vars = []
             for d_idx, day_name in enumerate(days):
+                if cr.allowed_days is not None and day_name not in cr.allowed_days:
+                    continue
                 day_vars = []
                 for p_idx in LAB_START_INDICES:
+                    if cr.allowed_slots is not None and (
+                        p_idx not in cr.allowed_slots or (p_idx + 1) not in cr.allowed_slots
+                    ):
+                        continue
+                    if (day_name, p_idx) in cr.hard_blocked_pairs or (day_name, p_idx + 1) in cr.hard_blocked_pairs:
+                        continue
                     # Hard NEC isolation: no 2-hour block for this year can overlap the year's NEC slot
                     if yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and nec_slot_idx in (p_idx, p_idx + 1):
                         continue
@@ -1050,9 +1144,9 @@ def solve_global_timetable(
                             sec_batch_occ[(sec_key, "A", d_idx, s_occ)].append(var)
                         if entry.batch in ("ALL", "B"):
                             sec_batch_occ[(sec_key, "B", d_idx, s_occ)].append(var)
-                        if is_lab_entry or (pinned and pinned.room_type == "LAB"):
+                        if is_lab_entry or (pinned and pinned.can_host_lab and not pinned.can_host_theory):
                             lab_pool_occ[(d_idx, s_occ)].append(var)
-                        elif pinned and pinned.room_type == "THEORY":
+                        elif pinned and pinned.can_host_theory and not pinned.can_host_lab:
                             theory_pool_occ[(d_idx, s_occ)].append(var)
                         elif v_th is not None:
                             theory_pool_occ[(d_idx, s_occ)].append(v_th)
@@ -1065,7 +1159,15 @@ def solve_global_timetable(
                         if entry.batch in ("ALL", "B"):
                             sec_day_labs[(sec_key, "B", d_idx)].append(var)
 
-                    objective_terms.append(SLOT_WEIGHTS.get(p_idx, 0) * var)
+                    soft_score = (
+                        SLOT_WEIGHTS.get(p_idx, 0)
+                        + cr.soft_preferred_days.get(day_name, 0)
+                        + cr.soft_preferred_slots.get(p_idx, 0)
+                        + cr.soft_preferred_slots.get(p_idx + 1, 0)
+                        - cr.soft_blocked_pairs.get((day_name, p_idx), 0)
+                        - cr.soft_blocked_pairs.get((day_name, p_idx + 1), 0)
+                    )
+                    objective_terms.append(soft_score * var)
 
                 if day_vars:
                     model.Add(sum(day_vars) <= 1)
@@ -1084,9 +1186,17 @@ def solve_global_timetable(
         else:
             entry_vars = []
             max_per_day = 1 if hours <= num_days else ((hours + num_days - 1) // num_days)
+            if cr.max_per_day_override is not None:
+                max_per_day = min(max_per_day, cr.max_per_day_override)
             for d_idx, day_name in enumerate(days):
+                if cr.allowed_days is not None and day_name not in cr.allowed_days:
+                    continue
                 day_vars = []
                 for s_idx, slot_name in enumerate(TEACHING_SLOTS):
+                    if cr.allowed_slots is not None and s_idx not in cr.allowed_slots:
+                        continue
+                    if (day_name, s_idx) in cr.hard_blocked_pairs:
+                        continue
                     # Hard NEC isolation: no non-NEC class of this year can use (nec_day, nec_slot)
                     if yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and s_idx == nec_slot_idx:
                         continue
@@ -1111,15 +1221,23 @@ def solve_global_timetable(
                     if entry.batch in ("ALL", "B"):
                         sec_batch_occ[(sec_key, "B", d_idx, s_idx)].append(var)
 
+                    if entry.subject.type == "THEORY":
+                        sec_theory_occ[(sec_key, d_idx, s_idx)].append(var)
                     if entry.subject.type == "THEORY" or (
-                        pinned and pinned.room_type == "THEORY"
+                        pinned and pinned.can_host_theory and not pinned.can_host_lab
                     ):
                         theory_pool_occ[(d_idx, s_idx)].append(var)
-                    elif pinned and pinned.room_type == "LAB":
+                    elif pinned and pinned.can_host_lab and not pinned.can_host_theory:
                         lab_pool_occ[(d_idx, s_idx)].append(var)
                     total_pool_occ[(d_idx, s_idx)].append(var)
 
-                    objective_terms.append(SLOT_WEIGHTS.get(s_idx, 0) * var)
+                    soft_score = (
+                        SLOT_WEIGHTS.get(s_idx, 0)
+                        + cr.soft_preferred_days.get(day_name, 0)
+                        + cr.soft_preferred_slots.get(s_idx, 0)
+                        - cr.soft_blocked_pairs.get((day_name, s_idx), 0)
+                    )
+                    objective_terms.append(soft_score * var)
 
                 if day_vars:
                     model.Add(sum(day_vars) <= max_per_day)
@@ -1253,6 +1371,28 @@ def solve_global_timetable(
                 # Soft objective: prefer morning starts (t=0 busy) so sections finish earlier
                 objective_terms.append(6 * is_busy[0])
 
+    # Soft objective: AVOID_BACK_TO_BACK_THEORY rules
+    b2b_rules = [r for r in active_rules if r.rule_type == "AVOID_BACK_TO_BACK_THEORY"]
+    if b2b_rules:
+        consecutive_theory_pairs = [(0, 1), (1, 2), (3, 4), (4, 5), (5, 6)]
+        for sec_key in active_sections:
+            sec_weight = 0
+            for rule in b2b_rules:
+                if (rule.branch.upper() in ("ALL", sec_key[0].upper())) and (
+                    rule.semester is None or int(rule.semester) == int(sec_key[1])
+                ) and (rule.section.upper() in ("ALL", sec_key[2].upper())):
+                    sec_weight += rule.penalty_weight
+            if sec_weight <= 0:
+                continue
+            for d_idx in range(num_days):
+                for s1, s2 in consecutive_theory_pairs:
+                    occ1 = sec_theory_occ.get((sec_key, d_idx, s1), [])
+                    occ2 = sec_theory_occ.get((sec_key, d_idx, s2), [])
+                    if occ1 and occ2:
+                        b2b = model.NewBoolVar(f"b2b_{sec_key[0]}_{sec_key[1]}_{sec_key[2]}_{d_idx}_{s1}")
+                        model.Add(b2b >= sum(occ1) + sum(occ2) - 1)
+                        objective_terms.append(-sec_weight * b2b)
+
     # Exact room-pool capacity per (day, slot)
     for d_idx in range(num_days):
         for s_idx in range(num_slots):
@@ -1294,6 +1434,16 @@ def solve_global_timetable(
         diag = diagnose_infeasibility(
             entries, days, max_labs_per_day, theory_rooms, lab_rooms, all_rooms, nec_day_map, nec_slot
         )
+        hard_rule_notes = [
+            f"Active HARD rule [{r.rule_code or r.id}]: {r.rule_type} ({r.branch} S{r.semester or 'ALL'} Sec {r.section} {r.subject_code} {r.allowed_days} {r.time_range})"
+            for r in active_rules
+            if r.strength == "HARD" and r.rule_type != "AUTO"
+        ]
+        if hard_rule_notes:
+            diag.append(
+                "Check active HARD policy rules that may over-constrain shared teachers/rooms: "
+                + "; ".join(hard_rule_notes[:5])
+            )
         return SolveResult(
             success=False,
             status_name=status_name,

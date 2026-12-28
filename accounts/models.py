@@ -27,6 +27,13 @@ class Branch(models.Model):
 
 
 class Teacher(models.Model):
+    teacher_code = models.CharField(
+        max_length=30,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="Optional employee/import code such as T01, T02.",
+    )
     name = models.CharField(max_length=120)
     designation = models.CharField(max_length=100, null=True, blank=True)
     department = models.CharField(max_length=100, null=True, blank=True)
@@ -40,22 +47,39 @@ class Teacher(models.Model):
         ordering = ["department", "name"]
 
     def __str__(self):
-        return f"{self.name} ({self.department})" if self.department else self.name
+        prefix = f"[{self.teacher_code}] " if self.teacher_code else ""
+        return f"{prefix}{self.name} ({self.department})" if self.department else f"{prefix}{self.name}"
 
 
 class Room(models.Model):
     ROOM_TYPE_CHOICES = [
         ("THEORY", "Lecture Classroom"),
         ("LAB", "Laboratory"),
+        ("BOTH", "Dual Purpose (Theory & Lab)"),
     ]
 
     room_name = models.CharField(max_length=100, unique=True)
     room_type = models.CharField(max_length=50, choices=ROOM_TYPE_CHOICES)
+    can_host_theory = models.BooleanField(default=True)
+    can_host_lab = models.BooleanField(default=False)
     capacity = models.PositiveIntegerField(default=60)
+    is_active = models.BooleanField(default=True)
 
     class Meta:
         db_table = "rooms"
         ordering = ["room_type", "room_name"]
+
+    def save(self, *args, **kwargs):
+        if self.room_type == "THEORY":
+            self.can_host_theory = True
+            self.can_host_lab = False
+        elif self.room_type == "LAB":
+            self.can_host_theory = False
+            self.can_host_lab = True
+        elif self.room_type == "BOTH":
+            self.can_host_theory = True
+            self.can_host_lab = True
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.room_name} [{self.room_type}]"
@@ -103,9 +127,97 @@ class Subject(models.Model):
         return f"{branch_name} S{self.semester_id} | {label} - {self.name}"
 
 
+class PolicyVersion(models.Model):
+    """Versioned academic rule policy (e.g., 2026-ODD, 2026-EVEN, 2027-ODD)."""
+
+    code = models.CharField(max_length=40, unique=True)
+    name = models.CharField(max_length=120)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "policy_version"
+        ordering = ["-created_at", "code"]
+
+    def __str__(self):
+        return f"{self.code} — {self.name}"
+
+
+class SchedulingRule(models.Model):
+    """
+    Config-driven dynamic scheduling rule supporting HARD constraints (never break)
+    and SOFT constraints (weighted objective penalties), scoped by PolicyVersion.
+    """
+
+    RULE_TYPE_CHOICES = [
+        ("PIN_DAYS", "Pin Subject to Allowed Days"),
+        ("PIN_TIME", "Pin Subject to Allowed Time Range"),
+        ("PIN_DAY_AND_TIME", "Pin Subject to Exact Day & Time Range"),
+        ("BLOCK_SLOTS", "Block Global / Scoped Time Range"),
+        ("BLOCK_TEACHER", "Teacher Unavailability (Day & Time)"),
+        ("AVOID_BACK_TO_BACK_THEORY", "Avoid Back-to-Back Heavy Theory"),
+        ("TEACHER_TIME_PREFERENCE", "Teacher Morning / Afternoon Preference"),
+        ("MAX_PER_DAY", "Max Sessions Per Day"),
+        ("AUTO", "Default Solver Behavior"),
+    ]
+
+    STRENGTH_CHOICES = [
+        ("HARD", "HARD (Never Break)"),
+        ("SOFT", "SOFT (Penalty Weight)"),
+    ]
+
+    policy_version = models.CharField(max_length=40, default="2026-ODD", db_index=True)
+    rule_code = models.CharField(max_length=30, blank=True, default="")
+    rule_type = models.CharField(max_length=40, choices=RULE_TYPE_CHOICES, default="PIN_DAYS")
+
+    branch = models.CharField(max_length=50, default="ALL")
+    semester = models.IntegerField(null=True, blank=True)
+    section = models.CharField(max_length=10, default="ALL")
+    subject_code = models.CharField(max_length=30, default="ALL")
+    teacher = models.ForeignKey(
+        Teacher,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="scheduling_rules",
+    )
+
+    allowed_days = models.JSONField(default=list, blank=True)
+    time_range = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text="24-hr or 12-hr range e.g. 10:00-12:00, 14:00-16:00, MORNING, AFTERNOON",
+    )
+    max_per_day = models.PositiveIntegerField(null=True, blank=True)
+    strength = models.CharField(max_length=10, choices=STRENGTH_CHOICES, default="HARD")
+    penalty_weight = models.PositiveIntegerField(default=25)
+    is_active = models.BooleanField(default=True)
+    notes = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "scheduling_rule"
+        ordering = ["policy_version", "-strength", "rule_code", "id"]
+
+    def __str__(self):
+        scope = f"{self.branch}"
+        if self.semester:
+            scope += f"-S{self.semester}"
+        if self.section and self.section != "ALL":
+            scope += f"-{self.section}"
+        target = self.subject_code if self.subject_code != "ALL" else (self.teacher.name if self.teacher else "ALL")
+        return f"[{self.policy_version}] {self.rule_type} ({self.strength}) | {scope} | {target}"
+
+
 class ScheduleSettings(models.Model):
     session_name = models.CharField(
         max_length=120, default="July–December 2026 (Odd Semester)"
+    )
+    active_policy_version = models.CharField(
+        max_length=40,
+        default="2026-ODD",
+        help_text="Active rule policy version applied during timetable generation.",
     )
     include_saturday = models.BooleanField(default=False)
     max_labs_per_day = models.PositiveIntegerField(default=1)
@@ -180,6 +292,8 @@ class BranchSemesterAssignment(models.Model):
         blank=True,
         help_text="Weekly hours override; defaults to Subject.weekly_lectures.",
     )
+    session_code = models.CharField(max_length=40, default="2026-ODD")
+    paired_section_sync = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -22,4 +22,11 @@ urlpatterns = [
     path("admin-panel/subjects/delete/<int:pk>/", views.admin_subject_delete, name="admin_subject_delete"),
     path("admin-panel/assignments/save/", views.admin_assignment_save, name="admin_assignment_save"),
     path("admin-panel/assignments/delete/<int:pk>/", views.admin_assignment_delete, name="admin_assignment_delete"),
+    # Versioned Rule Engine & Bulk Excel/CSV Import
+    path("admin-panel/rules/policy/save/", views.admin_policy_save, name="admin_policy_save"),
+    path("admin-panel/rules/save/", views.admin_rule_save, name="admin_rule_save"),
+    path("admin-panel/rules/delete/<int:pk>/", views.admin_rule_delete, name="admin_rule_delete"),
+    path("admin-panel/import/", views.admin_import_excel, name="admin_import_excel"),
+    path("admin-panel/import/template/", views.admin_download_template, name="admin_download_template"),
+    path("admin-panel/import/errors/", views.admin_download_import_errors, name="admin_download_import_errors"),
 ]

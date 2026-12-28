@@ -112,7 +112,9 @@
             <a href="?tab=teachers" class="tab-link {% if tab == 'teachers' %}active{% endif %}">Faculty ({{ stats.teachers }})</a>
             <a href="?tab=rooms" class="tab-link {% if tab == 'rooms' %}active{% endif %}">Rooms & Labs ({{ stats.rooms }})</a>
             <a href="?tab=subjects" class="tab-link {% if tab == 'subjects' %}active{% endif %}">Subjects ({{ stats.subjects }})</a>
-            <a href="?tab=assignments" class="tab-link {% if tab == 'assignments' %}active{% endif %}">Faculty-Subject Mappings ({{ stats.assignments }})</a>
+            <a href="?tab=assignments" class="tab-link {% if tab == 'assignments' %}active{% endif %}">Mappings ({{ stats.assignments }})</a>
+            <a href="?tab=rules" class="tab-link {% if tab == 'rules' %}active{% endif %}">Policy Rules ({{ stats.rules }})</a>
+            <a href="?tab=import" class="tab-link {% if tab == 'import' %}active{% endif %}">Excel / CSV Import</a>
             <a href="?tab=audit" class="tab-link {% if tab == 'audit' %}active{% endif %}">Clash Auditor & Workload</a>
         </div>
 
@@ -208,6 +210,7 @@
                 {% csrf_token %}
                 <input type="hidden" name="teacher_id" id="t_id">
                 <div class="form-grid">
+                    <div class="field"><label>Code (e.g. T01)</label><input type="text" name="teacher_code" id="t_code" placeholder="Optional"></div>
                     <div class="field"><label>Full Name</label><input type="text" name="name" id="t_name" required></div>
                     <div class="field"><label>Designation</label><input type="text" name="designation" id="t_desig" placeholder="Assistant Professor"></div>
                     <div class="field">
@@ -234,10 +237,11 @@
 
         <div class="panel-card admin-table-wrap">
             <table class="admin-table">
-                <thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Max/Day</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Designation</th><th>Phone</th><th>Max/Day</th><th>Actions</th></tr></thead>
                 <tbody>
                     {% for t in teachers %}
                     <tr>
+                        <td>{{ t.teacher_code|default:"-" }}</td>
                         <td><strong>{{ t.name }}</strong></td>
                         <td>{{ t.department|default:"-" }}</td>
                         <td>{{ t.designation|default:"-" }}</td>
@@ -245,7 +249,7 @@
                         <td>{{ t.max_hours_per_day }}</td>
                         <td>
                             <button type="button" class="mini-btn mini-edit"
-                                onclick="editTeacher('{{ t.id }}', '{{ t.name|escapejs }}', '{{ t.designation|default:''|escapejs }}', '{{ t.department|default:'CSE'|escapejs }}', '{{ t.phone|default:''|escapejs }}', '{{ t.email|default:''|escapejs }}', '{{ t.max_hours_per_day }}', '{{ t.unavailable_slots|join:'\n'|escapejs }}')">Edit</button>
+                                onclick="editTeacher('{{ t.id }}', '{{ t.teacher_code|escapejs }}', '{{ t.name|escapejs }}', '{{ t.designation|default:''|escapejs }}', '{{ t.department|default:'CSE'|escapejs }}', '{{ t.phone|default:''|escapejs }}', '{{ t.email|default:''|escapejs }}', '{{ t.max_hours_per_day }}', '{{ t.unavailable_slots|join:'\n'|escapejs }}')">Edit</button>
                             <form method="post" action="{% url 'admin_teacher_delete' t.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete faculty {{ t.name|escapejs }}?');">
                                 {% csrf_token %}
                                 <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -271,6 +275,7 @@
                         <select name="room_type" id="r_type">
                             <option value="THEORY">Lecture Classroom (THEORY)</option>
                             <option value="LAB">Laboratory (LAB)</option>
+                            <option value="BOTH">Dual Purpose (THEORY &amp; LAB)</option>
                         </select>
                     </div>
                     <div class="field"><label>Capacity</label><input type="number" name="capacity" id="r_cap" min="10" max="200" value="60"></div>
@@ -536,6 +541,208 @@
         </div>
         {% endif %}
 
+        {% if tab == 'rules' %}
+        <div class="panel-card">
+            <h3>Policy Version Manager (Active: <span class="badge-ok">{{ active_policy_version }}</span>)</h3>
+            <form method="post" action="{% url 'admin_policy_save' %}" style="padding:0;">
+                {% csrf_token %}
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Switch / Create Policy Version Code</label>
+                        <input type="text" name="policy_code" list="pv_list" value="{{ active_policy_version }}" placeholder="e.g. 2026-ODD, 2026-EVEN" required>
+                        <datalist id="pv_list">
+                            {% for pv in policy_versions %}
+                                <option value="{{ pv.code }}">{{ pv.name }}</option>
+                            {% endfor %}
+                        </datalist>
+                    </div>
+                    <div class="field">
+                        <label>Policy Description</label>
+                        <input type="text" name="policy_name" placeholder="July–Dec 2026 Policy">
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill blue" style="width:100%;">Switch / Save Policy Version</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card">
+            <h3>Add / Edit Dynamic Scheduling Rule ({{ active_policy_version }})</h3>
+            <form method="post" action="{% url 'admin_rule_save' %}" style="padding:0;">
+                {% csrf_token %}
+                <input type="hidden" name="rule_id" id="rl_id">
+                <input type="hidden" name="policy_version" value="{{ active_policy_version }}">
+                <div class="form-grid">
+                    <div class="field"><label>Rule Code</label><input type="text" name="rule_code" id="rl_code" placeholder="R1"></div>
+                    <div class="field">
+                        <label>Rule Type</label>
+                        <select name="rule_type" id="rl_type">
+                            {% for val, lbl in rule_type_choices %}
+                                <option value="{{ val }}">{{ lbl }} ({{ val }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Strength</label>
+                        <select name="strength" id="rl_strength">
+                            <option value="HARD">HARD (Never Break)</option>
+                            <option value="SOFT">SOFT (Penalty Weight)</option>
+                        </select>
+                    </div>
+                    <div class="field"><label>Penalty Weight (SOFT)</label><input type="number" name="penalty_weight" id="rl_weight" min="1" max="500" value="25"></div>
+                    <div class="field">
+                        <label>Branch</label>
+                        <select name="branch" id="rl_branch">
+                            <option value="ALL">ALL Branches</option>
+                            {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Semester</label>
+                        <select name="semester" id="rl_sem">
+                            <option value="ALL">ALL Semesters</option>
+                            {% for sem in all_semesters %}<option value="{{ sem }}">Semester {{ sem }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Section</label>
+                        <select name="section" id="rl_sec">
+                            <option value="ALL">ALL Sections</option>
+                            <option value="A">Section A</option>
+                            <option value="B">Section B</option>
+                        </select>
+                    </div>
+                    <div class="field"><label>Subject Code (or ALL)</label><input type="text" name="subject_code" id="rl_subj" value="ALL" placeholder="e.g. 15252102 or CS301"></div>
+                    <div class="field">
+                        <label>Teacher (for BLOCK_TEACHER / Pref)</label>
+                        <select name="teacher_id" id="rl_teacher">
+                            <option value="">Any / Not Applicable</option>
+                            {% for t in teachers %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="field"><label>Allowed / Blocked Days</label><input type="text" name="allowed_days" id="rl_days" placeholder="MON/THU/FRI or NONE"></div>
+                    <div class="field"><label>Time Range</label><input type="text" name="time_range" id="rl_time" placeholder="10:00-12:00, 14:00-16:00, MORNING"></div>
+                    <div class="field"><label>Max / Day (MAX_PER_DAY)</label><input type="number" name="max_per_day" id="rl_max" min="1" max="6"></div>
+                    <div class="field wide"><label>Notes</label><input type="text" name="notes" id="rl_notes" placeholder="e.g. DSA only on Mon/Thu/Fri"></div>
+                    <div class="field">
+                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                            <input type="checkbox" name="is_active" id="rl_active" style="width:auto;" checked>
+                            Rule Active
+                        </label>
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill green">Save Rule</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel-card admin-table-wrap">
+            <table class="admin-table">
+                <thead><tr><th>Code</th><th>Type</th><th>Strength</th><th>Scope</th><th>Target</th><th>Days</th><th>Time</th><th>Active</th><th>Actions</th></tr></thead>
+                <tbody>
+                    {% for r in rules %}
+                    <tr>
+                        <td><strong>{{ r.rule_code }}</strong></td>
+                        <td>{{ r.rule_type }}</td>
+                        <td><span class="{% if r.strength == 'HARD' %}badge-err{% else %}badge-ok{% endif %}">{{ r.strength }}{% if r.strength == 'SOFT' %} ({{ r.penalty_weight }}){% endif %}</span></td>
+                        <td>{{ r.branch }} / S{{ r.semester|default:"ALL" }} / {{ r.section }}</td>
+                        <td>{{ r.subject_code }}{% if r.teacher %} ({{ r.teacher.name }}){% endif %}</td>
+                        <td>{{ r.allowed_days|join:", "|default:"ALL" }}</td>
+                        <td>{{ r.time_range|default:"-" }}</td>
+                        <td>{% if r.is_active %}Yes{% else %}No{% endif %}</td>
+                        <td>
+                            <button type="button" class="mini-btn mini-edit"
+                                onclick="editRule('{{ r.id }}', '{{ r.rule_code|escapejs }}', '{{ r.rule_type }}', '{{ r.strength }}', '{{ r.penalty_weight }}', '{{ r.branch }}', '{{ r.semester|default:'ALL' }}', '{{ r.section }}', '{{ r.subject_code|escapejs }}', '{{ r.teacher_id|default:'' }}', '{{ r.allowed_days|join:'/'|escapejs }}', '{{ r.time_range|escapejs }}', '{{ r.max_per_day|default:'' }}', '{{ r.notes|escapejs }}', {{ r.is_active|yesno:'true,false' }})">Edit</button>
+                            <form method="post" action="{% url 'admin_rule_delete' r.id %}" style="display:inline; padding:0;">
+                                {% csrf_token %}
+                                <button type="submit" class="mini-btn mini-del">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="9">No custom policy rules defined yet for {{ active_policy_version }}.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if tab == 'import' %}
+        <div class="panel-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+                <div>
+                    <h3 style="margin-bottom:4px;">Bulk Excel / CSV Import Pipeline (Dry-Run Validation)</h3>
+                    <small style="color:#607d8b;">Upload a 4-sheet .xlsx (<code>allocations</code>, <code>rooms</code>, <code>constraints</code>, <code>teachers</code>) or .csv. Nothing is saved until all rows pass validation.</small>
+                </div>
+                <a href="{% url 'admin_download_template' %}" class="btn-pill blue">Download 4-Sheet Template (.xlsx)</a>
+            </div>
+
+            <form method="post" action="{% url 'admin_import_excel' %}" enctype="multipart/form-data" style="padding:0;">
+                {% csrf_token %}
+                <div class="form-grid">
+                    <div class="field wide">
+                        <label>Select Workbook (.xlsx) or Sheet (.csv)</label>
+                        <input type="file" name="import_file" accept=".xlsx,.csv" required>
+                    </div>
+                    <div class="field">
+                        <button type="submit" class="btn-pill green" style="width:100%;">Run Dry-Run Validation</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        {% if import_preview %}
+        <div class="panel-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+                <h3>
+                    Dry-Run Preview:
+                    {% if import_preview.can_commit %}
+                        <span class="badge-ok">ALL GREEN (0 Errors — Ready to Commit)</span>
+                    {% else %}
+                        <span class="badge-err">{{ import_preview.total_errors }} Error(s) Found — Fix Before Saving</span>
+                    {% endif %}
+                </h3>
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                    <a href="{% url 'admin_download_import_errors' %}" class="btn-pill blue">Download Validation Report (.xlsx)</a>
+                    {% if import_preview.can_commit %}
+                        <form method="post" action="{% url 'admin_import_excel' %}" style="display:inline; padding:0;">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="commit">
+                            <button type="submit" class="btn-pill green">Confirm &amp; Import to Database</button>
+                        </form>
+                    {% endif %}
+                    <form method="post" action="{% url 'admin_import_excel' %}" style="display:inline; padding:0;">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="clear_preview">
+                        <button type="submit" class="btn-pill red">Discard Preview</button>
+                    </form>
+                </div>
+            </div>
+
+            {% for sheet_name, rows in import_preview.preview_sheets.items %}
+                <h4 style="margin:16px 0 8px; color:#0f4c75; text-transform:uppercase;">Sheet: {{ sheet_name }} ({{ rows|length }} rows)</h4>
+                <div class="admin-table-wrap" style="margin-bottom:14px;">
+                    <table class="admin-table">
+                        <thead><tr><th>Row</th><th>Status</th><th>Validation Message</th><th>Row Summary</th></tr></thead>
+                        <tbody>
+                            {% for item in rows %}
+                            <tr style="{% if item.status == 'ERROR' %}background:#ffebee;{% endif %}">
+                                <td>{{ item.row_num }}</td>
+                                <td><span class="{% if item.status == 'ERROR' %}badge-err{% else %}badge-ok{% endif %}">{{ item.status }}</span></td>
+                                <td>{{ item.message }}</td>
+                                <td style="text-align:left;"><small>{{ item.raw }}</small></td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endif %}
+
         {% if tab == 'audit' %}
         <div class="panel-card">
             <h3>Post-Generation Clash Audit Report</h3>
@@ -561,6 +768,7 @@
                         <tr><td>Zero Mid-Day Student Gaps</td><td>{{ audit.mid_day_gaps|length }}</td><td>{{ audit.mid_day_gaps|join:"; "|default:"0 Mid-Day Gaps" }}</td></tr>
                         <tr><td>NEC Year-Sync & Distinct-Day Rule</td><td>{{ audit.nec_violations|length }}</td><td>{{ audit.nec_violations|join:"; "|default:"0 NEC Violations" }}</td></tr>
                         <tr><td>Paired-Section Alternating Lab Rule</td><td>{{ audit.paired_lab_violations|length }}</td><td>{{ audit.paired_lab_violations|join:"; "|default:"0 Paired-Lab Violations" }}</td></tr>
+                        <tr><td>Active HARD Policy Rules ({{ active_policy_version }})</td><td>{{ audit.rule_violations|length }}</td><td>{{ audit.rule_violations|join:"; "|default:"0 Policy Rule Violations" }}</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -588,8 +796,9 @@
     </div>
 
     <script>
-        function editTeacher(id, name, desig, dept, phone, email, maxhrs, unavail) {
+        function editTeacher(id, code, name, desig, dept, phone, email, maxhrs, unavail) {
             document.getElementById('t_id').value = id;
+            document.getElementById('t_code').value = code;
             document.getElementById('t_name').value = name;
             document.getElementById('t_desig').value = desig;
             document.getElementById('t_dept').value = dept || 'CSE';
@@ -600,8 +809,26 @@
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
         function resetTeacherForm() {
-            ['t_id','t_name','t_desig','t_phone','t_email','t_unavail'].forEach(k => document.getElementById(k).value = '');
+            ['t_id','t_code','t_name','t_desig','t_phone','t_email','t_unavail'].forEach(k => document.getElementById(k).value = '');
             document.getElementById('t_maxhrs').value = 6;
+        }
+        function editRule(id, code, type, strength, weight, br, sem, sec, subj, tId, days, timeRange, maxDay, notes, active) {
+            document.getElementById('rl_id').value = id;
+            document.getElementById('rl_code').value = code;
+            document.getElementById('rl_type').value = type;
+            document.getElementById('rl_strength').value = strength;
+            document.getElementById('rl_weight').value = weight;
+            document.getElementById('rl_branch').value = br;
+            document.getElementById('rl_sem').value = sem;
+            document.getElementById('rl_sec').value = sec;
+            document.getElementById('rl_subj').value = subj;
+            document.getElementById('rl_teacher').value = tId;
+            document.getElementById('rl_days').value = days;
+            document.getElementById('rl_time').value = timeRange;
+            document.getElementById('rl_max').value = maxDay;
+            document.getElementById('rl_notes').value = notes;
+            document.getElementById('rl_active').checked = Boolean(active);
+            window.scrollTo({top: 0, behavior: 'smooth'});
         }
         function editRoom(id, name, type, cap) {
             document.getElementById('r_id').value = id;

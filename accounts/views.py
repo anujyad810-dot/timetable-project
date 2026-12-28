@@ -13,16 +13,29 @@ from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
+from .importer import (
+    build_error_report_xlsx,
+    build_sample_template_xlsx,
+    commit_import_payload,
+    dry_run_import,
+)
 from .models import (
     Branch,
     BranchSemesterAssignment,
+    PolicyVersion,
     Program,
     Room,
     ScheduleSettings,
     ScheduleSlot,
+    SchedulingRule,
     Subject,
     Teacher,
     TimetableEntry,
+)
+from .rule_engine import (
+    ensure_default_policy_version,
+    parse_days_input,
+    parse_time_range_to_slot_indices,
 )
 from .sync import backfill_legacy_assignments, sync_branch_semester_to_sections
 from .solver import (
@@ -706,6 +719,13 @@ def admin_panel(request):
         {"year": yr, "day": nec_day_map.get(yr, "")} for yr in (1, 2, 3, 4)
     ]
 
+    active_pv = ensure_default_policy_version()
+    policy_versions = PolicyVersion.objects.all()
+    rules = SchedulingRule.objects.select_related("teacher").filter(
+        policy_version=active_pv
+    )
+    import_preview = request.session.get("import_dry_run")
+
     return render(
         request,
         "accounts/admin_panel.html",
@@ -721,6 +741,11 @@ def admin_panel(request):
             "assignments": assignments_qs.order_by(
                 "branch", "semester", "subject__type", "subject__code"
             ),
+            "policy_versions": policy_versions,
+            "active_policy_version": active_pv,
+            "rules": rules,
+            "rule_type_choices": SchedulingRule.RULE_TYPE_CHOICES,
+            "import_preview": import_preview,
             "audit": audit,
             "teacher_workload": teacher_workload,
             "generated_sections": generated_sections,
@@ -735,6 +760,7 @@ def admin_panel(request):
                 "rooms": rooms.count(),
                 "subjects": Subject.objects.count(),
                 "assignments": BranchSemesterAssignment.objects.count(),
+                "rules": rules.filter(is_active=True).count(),
                 "slots": ScheduleSlot.objects.count(),
                 "batches": TimetableEntry.objects.values(
                     "branch", "semester", "section"
@@ -750,6 +776,7 @@ def admin_panel(request):
 def admin_teacher_save(request):
     if request.method == "POST":
         pk = request.POST.get("teacher_id")
+        teacher_code = (request.POST.get("teacher_code") or "").strip().upper()
         name = (request.POST.get("name") or "").strip()
         designation = (request.POST.get("designation") or "").strip() or None
         department = (request.POST.get("department") or "").strip() or None
@@ -765,6 +792,7 @@ def admin_teacher_save(request):
             messages.error(request, "Faculty name is required.")
         elif pk:
             t = get_object_or_404(Teacher, pk=pk)
+            t.teacher_code = teacher_code
             t.name = name
             t.designation = designation
             t.department = department
@@ -776,6 +804,7 @@ def admin_teacher_save(request):
             messages.success(request, f"Updated faculty '{name}'.")
         else:
             Teacher.objects.create(
+                teacher_code=teacher_code,
                 name=name,
                 designation=designation,
                 department=department,
@@ -988,3 +1017,168 @@ def admin_assignment_delete(request, pk):
             ).delete()
         messages.success(request, "Deleted mapping from both Section A and Section B.")
     return redirect("/admin-panel/?tab=assignments")
+
+
+# --- Versioned Rule Engine Views ---
+
+@teacher_required
+def admin_policy_save(request):
+    if request.method == "POST":
+        code = (request.POST.get("policy_code") or "").strip().upper()
+        name = (request.POST.get("policy_name") or code).strip()
+        if not code:
+            messages.error(request, "Policy version code is required (e.g. 2026-ODD).")
+        else:
+            PolicyVersion.objects.update_or_create(
+                code=code, defaults={"name": name, "is_active": True}
+            )
+            settings_obj = ScheduleSettings.get_solo()
+            settings_obj.active_policy_version = code
+            settings_obj.save()
+            messages.success(request, f"Active policy version set to '{code}'.")
+    return redirect("/admin-panel/?tab=rules")
+
+
+@teacher_required
+def admin_rule_save(request):
+    if request.method == "POST":
+        pk = request.POST.get("rule_id")
+        pv = (request.POST.get("policy_version") or ensure_default_policy_version()).strip()
+        rule_code = (request.POST.get("rule_code") or "").strip().upper()
+        rule_type = request.POST.get("rule_type") or "PIN_DAYS"
+        branch = (request.POST.get("branch") or "ALL").strip().upper()
+        sem_raw = (request.POST.get("semester") or "").strip()
+        semester = int(sem_raw) if sem_raw and sem_raw.upper() != "ALL" else None
+        section = (request.POST.get("section") or "ALL").strip().upper()
+        subject_code = (request.POST.get("subject_code") or "ALL").strip()
+        teacher_id = request.POST.get("teacher_id") or None
+        days_raw = request.POST.get("allowed_days") or ""
+        time_range = (request.POST.get("time_range") or "").strip()
+        max_per_day_raw = (request.POST.get("max_per_day") or "").strip()
+        max_per_day = int(max_per_day_raw) if max_per_day_raw else None
+        strength = request.POST.get("strength") or "HARD"
+        penalty_weight = max(1, int(request.POST.get("penalty_weight") or 25))
+        is_active = request.POST.get("is_active") == "on"
+        notes = (request.POST.get("notes") or "").strip()
+
+        try:
+            allowed_days = parse_days_input(days_raw)
+            slots, touches_lunch = parse_time_range_to_slot_indices(time_range)
+            if (
+                rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME")
+                and strength == "HARD"
+                and touches_lunch
+                and not slots
+            ):
+                raise ValueError("Pinned time range overlaps Lunch Break (13:00–14:00).")
+        except ValueError as exc:
+            messages.error(request, f"Invalid rule: {exc}")
+            return redirect("/admin-panel/?tab=rules")
+
+        defaults = {
+            "policy_version": pv,
+            "rule_code": rule_code or f"R{SchedulingRule.objects.count() + 1}",
+            "rule_type": rule_type,
+            "branch": branch,
+            "semester": semester,
+            "section": section,
+            "subject_code": subject_code,
+            "teacher_id": teacher_id,
+            "allowed_days": allowed_days,
+            "time_range": time_range,
+            "max_per_day": max_per_day,
+            "strength": strength,
+            "penalty_weight": penalty_weight,
+            "is_active": is_active,
+            "notes": notes,
+        }
+        if pk:
+            SchedulingRule.objects.filter(pk=pk).update(**defaults)
+            messages.success(request, f"Updated policy rule '{defaults['rule_code']}'.")
+        else:
+            SchedulingRule.objects.create(**defaults)
+            messages.success(request, f"Added policy rule '{defaults['rule_code']}'.")
+    return redirect("/admin-panel/?tab=rules")
+
+
+@teacher_required
+def admin_rule_delete(request, pk):
+    if request.method == "POST":
+        SchedulingRule.objects.filter(pk=pk).delete()
+        messages.success(request, "Deleted policy rule.")
+    return redirect("/admin-panel/?tab=rules")
+
+
+# --- Bulk Excel / CSV Dry-Run Import Views ---
+
+@teacher_required
+def admin_import_excel(request):
+    if request.method == "POST":
+        action = request.POST.get("action")
+        if action == "commit":
+            dry_run = request.session.get("import_dry_run")
+            if not dry_run or not dry_run.get("can_commit"):
+                messages.error(
+                    request,
+                    "Cannot import: run a dry-run validation first and resolve all errors.",
+                )
+                return redirect("/admin-panel/?tab=import")
+            counts = commit_import_payload(dry_run["payload"])
+            request.session.pop("import_dry_run", None)
+            messages.success(
+                request,
+                f"Import committed cleanly (Rooms: {counts['rooms']}, Teachers: {counts['teachers']}, "
+                f"Allocations: {counts['allocations']}, Rules: {counts['rules']}). Click 'Generate Timetable' when ready.",
+            )
+            return redirect("/admin-panel/?tab=import")
+
+        if action == "clear_preview":
+            request.session.pop("import_dry_run", None)
+            return redirect("/admin-panel/?tab=import")
+
+        upload = request.FILES.get("import_file")
+        if not upload:
+            messages.error(request, "Please select an .xlsx or .csv file to validate.")
+            return redirect("/admin-panel/?tab=import")
+        try:
+            result = dry_run_import(upload.read(), upload.name)
+            request.session["import_dry_run"] = result
+            if result["can_commit"]:
+                messages.success(
+                    request,
+                    "Dry-run validation PASSED (0 errors). Review the preview below and click 'Confirm & Import to Database'.",
+                )
+            else:
+                messages.error(
+                    request,
+                    f"Dry-run found {result['total_errors']} error(s). Nothing was saved to the database. Download the highlighted Error Report (.xlsx) to fix rows.",
+                )
+        except Exception as exc:
+            messages.error(request, f"Failed to parse uploaded file: {exc}")
+    return redirect("/admin-panel/?tab=import")
+
+
+@teacher_required
+def admin_download_template(request):
+    data = build_sample_template_xlsx()
+    resp = HttpResponse(
+        data,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    resp["Content-Disposition"] = 'attachment; filename="MITS_Timetable_Import_Template.xlsx"'
+    return resp
+
+
+@teacher_required
+def admin_download_import_errors(request):
+    dry_run = request.session.get("import_dry_run")
+    if not dry_run:
+        messages.error(request, "No dry-run validation report found in session.")
+        return redirect("/admin-panel/?tab=import")
+    data = build_error_report_xlsx(dry_run)
+    resp = HttpResponse(
+        data,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    resp["Content-Disposition"] = 'attachment; filename="Timetable_Validation_Report.xlsx"'
+    return resp

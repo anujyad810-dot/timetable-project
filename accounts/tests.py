@@ -1,14 +1,26 @@
 from collections import defaultdict
+import io
 
+import openpyxl
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from accounts.importer import (
+    build_error_report_xlsx,
+    build_sample_template_xlsx,
+    commit_import_payload,
+    dry_run_import,
+)
 from accounts.models import (
     Branch,
     BranchSemesterAssignment,
+    PolicyVersion,
     Room,
     ScheduleSettings,
     ScheduleSlot,
+    SchedulingRule,
     Subject,
     Teacher,
     TimetableEntry,
@@ -446,3 +458,269 @@ class TimetableSystemTestCase(TestCase):
         res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=10.0)
         self.assertTrue(res.success, msg=f"Stale legacy slots blocked solve: {res.message} | {res.diagnostics}")
         self.assertEqual(res.audit["total_clashes"], 0)
+
+    def test_versioned_rules_pin_days_time_and_teacher_blocks(self):
+        seed_all(reset=True, include_mappings=False)
+        csd = Branch.objects.get(name="CSD")
+        subj_dsa = Subject.objects.get(branch=csd, semester_id=3, code="29252102")
+        subj_se = Subject.objects.get(branch=csd, semester_id=3, code="29252103")
+        t1 = Teacher.objects.get(name="Dr. Gagandeep Kaur")
+        t2 = Teacher.objects.get(name="Dr. Nishant Jain")
+
+        BranchSemesterAssignment.objects.create(branch="CSD", semester=3, subject=subj_dsa, teacher=t1, weekly_hours=3)
+        BranchSemesterAssignment.objects.create(branch="CSD", semester=3, subject=subj_se, teacher=t2, weekly_hours=3)
+        from accounts.sync import sync_branch_semester_to_sections
+        sync_branch_semester_to_sections(branch="CSD", semester=3)
+
+        PolicyVersion.objects.get_or_create(code="2026-ODD", defaults={"name": "Odd 2026", "is_active": True})
+        PolicyVersion.objects.get_or_create(code="2026-EVEN", defaults={"name": "Even 2026", "is_active": False})
+        cfg = ScheduleSettings.get_solo()
+        cfg.active_policy_version = "2026-ODD"
+        cfg.save()
+
+        # HARD rule in active policy 2026-ODD: DSA (CSD 3A) only on MON/THU/FRI, and t2 unavailable Friday
+        SchedulingRule.objects.create(
+            policy_version="2026-ODD",
+            rule_code="R_PIN_DAYS",
+            rule_type="PIN_DAYS",
+            branch="CSD",
+            semester=3,
+            section="A",
+            subject_code="29252102",
+            allowed_days=["Monday", "Thursday", "Friday"],
+            strength="HARD",
+        )
+        SchedulingRule.objects.create(
+            policy_version="2026-ODD",
+            rule_code="R_PIN_TIME",
+            rule_type="PIN_TIME",
+            branch="CSD",
+            semester=3,
+            section="A",
+            subject_code="29252103",
+            time_range="14:00-17:00",
+            strength="SOFT",
+            penalty_weight=40,
+        )
+        SchedulingRule.objects.create(
+            policy_version="2026-ODD",
+            rule_code="R_T_BLK",
+            rule_type="BLOCK_TEACHER",
+            teacher=t2,
+            allowed_days=["Friday"],
+            time_range="10:00-18:00",
+            strength="HARD",
+        )
+        SchedulingRule.objects.create(
+            policy_version="2026-ODD",
+            rule_code="R_B2B",
+            rule_type="AVOID_BACK_TO_BACK_THEORY",
+            branch="CSD",
+            semester=3,
+            section="ALL",
+            strength="SOFT",
+            penalty_weight=20,
+        )
+        # Rule belonging to inactive policy 2026-EVEN MUST be ignored when 2026-ODD is active
+        SchedulingRule.objects.create(
+            policy_version="2026-EVEN",
+            rule_code="R_OTHER_VER",
+            rule_type="PIN_DAYS",
+            branch="CSD",
+            semester=3,
+            section="A",
+            subject_code="29252102",
+            allowed_days=["Tuesday"],
+            strength="HARD",
+        )
+
+        res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=12.0)
+        self.assertTrue(res.success, msg=f"{res.message} | {res.diagnostics}")
+        self.assertEqual(res.audit["rule_violations"], [])
+
+        dsa_days = set(
+            ScheduleSlot.objects.filter(
+                requirement__branch="CSD", requirement__semester=3, requirement__section="A", requirement__subject__code="29252102"
+            ).values_list("day", flat=True)
+        )
+        self.assertTrue(dsa_days.issubset({"Monday", "Thursday", "Friday"}), msg=f"DSA scheduled outside pinned days: {dsa_days}")
+
+        t2_friday = ScheduleSlot.objects.filter(requirement__teacher=t2, day="Friday").count()
+        self.assertEqual(t2_friday, 0, msg="Teacher HARD unavailability on Friday was violated")
+
+    def test_pinned_slot_shared_teacher_conflict_explainer(self):
+        seed_all(reset=True, include_mappings=False)
+        csd = Branch.objects.get(name="CSD")
+        subj_dsa = Subject.objects.get(branch=csd, semester_id=3, code="29252102")
+        shared_teacher = Teacher.objects.get(name="Dr. Gagandeep Kaur")
+
+        BranchSemesterAssignment.objects.create(branch="CSD", semester=3, subject=subj_dsa, teacher=shared_teacher, weekly_hours=2)
+        from accounts.sync import sync_branch_semester_to_sections
+        sync_branch_semester_to_sections(branch="CSD", semester=3)
+
+        PolicyVersion.objects.get_or_create(code="2026-ODD", defaults={"name": "Odd 2026", "is_active": True})
+        # Pin BOTH Sec A and Sec B with the SAME shared teacher to exact Thu 10:00-11:00
+        SchedulingRule.objects.create(
+            policy_version="2026-ODD",
+            rule_code="R_CONFLICT_A",
+            rule_type="PIN_DAY_AND_TIME",
+            branch="CSD",
+            semester=3,
+            section="A",
+            subject_code="29252102",
+            allowed_days=["Thursday"],
+            time_range="10:00-11:00",
+            strength="HARD",
+        )
+        SchedulingRule.objects.create(
+            policy_version="2026-ODD",
+            rule_code="R_CONFLICT_B",
+            rule_type="PIN_DAY_AND_TIME",
+            branch="CSD",
+            semester=3,
+            section="B",
+            subject_code="29252102",
+            allowed_days=["Thursday"],
+            time_range="10:00-11:00",
+            strength="HARD",
+        )
+
+        res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=8.0)
+        self.assertFalse(res.success)
+        joined = " ".join(res.diagnostics)
+        self.assertIn("DS", joined)
+        self.assertIn(shared_teacher.name, joined)
+        self.assertIn("busy in", joined)
+
+    def test_excel_dry_run_rejects_errors_and_builds_error_report(self):
+        seed_all(reset=True, include_mappings=False)
+
+        wb = openpyxl.Workbook()
+        ws_alloc = wb.active
+        ws_alloc.title = "allocations"
+        ws_alloc.append([
+            "session", "branch", "semester", "section", "subject_code", "subject_name",
+            "teacher_id", "teacher_name", "weekly_slots", "is_lab", "duration_slots",
+            "preferred_room", "paired_section_sync",
+        ])
+        # Bad row 1: "SEC A" format mismatch, unknown room "NO-ROOM", missing non-NEC teacher
+        ws_alloc.append([
+            "2026-ODD", "CSD", 3, "SEC A", "29252102", "Data Structures",
+            "", "", 3, "FALSE", 1, "NO-ROOM", "FALSE",
+        ])
+        # Bad row 2: Lab scheduled into THEORY room LT2 (room type mismatch)
+        ws_alloc.append([
+            "2026-ODD", "CSD", 3, "A", "29252106", "Data Structures Lab",
+            "", "Dr. Gagandeep Kaur", 2, "TRUE", 2, "LT2", "TRUE",
+        ])
+
+        ws_rooms = wb.create_sheet("rooms")
+        ws_rooms.append(["room_code", "room_type", "can_host_theory", "can_host_lab", "capacity", "active"])
+        ws_rooms.append(["LT2", "LECTURE", "TRUE", "FALSE", 140, "TRUE"])
+
+        ws_teachers = wb.create_sheet("teachers")
+        ws_teachers.append(["teacher_id", "name", "department", "max_per_day", "unavailable_slots"])
+        ws_teachers.append(["T01", "Dr. Gagandeep Kaur", "CSD", 4, ""])
+
+        ws_rules = wb.create_sheet("constraints")
+        ws_rules.append(["rule_id", "session", "branch", "semester", "section", "subject_code", "rule_type", "allowed_days", "time_range", "strength", "notes"])
+        ws_rules.append(["R1", "2026-ODD", "CSD", 3, "A", "29252102", "PIN_DAYS", "INVALIDDAY", "NONE", "HARD", "Bad day"])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+
+        dry = dry_run_import(buf.getvalue(), "bad_upload.xlsx")
+        self.assertFalse(dry["can_commit"])
+        self.assertEqual(dry["total_errors"], 3)
+
+        alloc_errs = " | ".join(r["message"] for r in dry["preview_sheets"]["allocations"])
+        self.assertIn("SEC A", alloc_errs)
+        self.assertIn("NO-ROOM", alloc_errs)
+        self.assertIn("cannot use non-lab room", alloc_errs)
+
+        err_xlsx = build_error_report_xlsx(dry)
+        wb_err = openpyxl.load_workbook(io.BytesIO(err_xlsx))
+        self.assertIn("allocations", wb_err.sheetnames)
+        self.assertEqual(wb_err["allocations"].cell(1, wb_err["allocations"].max_column).value, "Validation_Message")
+
+    def test_excel_template_download_and_green_import_commit_and_solve(self):
+        seed_all(reset=True, include_mappings=False)
+
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+
+        tpl_resp = client.get(reverse("admin_download_template"))
+        self.assertEqual(tpl_resp.status_code, 200)
+        tpl_bytes = tpl_resp.content
+        wb_tpl = openpyxl.load_workbook(io.BytesIO(tpl_bytes))
+        for required_sheet in ("allocations", "rooms", "teachers", "constraints"):
+            self.assertIn(required_sheet, wb_tpl.sheetnames)
+
+        # Build a clean green 4-sheet workbook for CSD Sem 3 (Theory + 2 Paired Labs + Rules)
+        wb = openpyxl.Workbook()
+        ws_alloc = wb.active
+        ws_alloc.title = "allocations"
+        ws_alloc.append([
+            "session", "branch", "semester", "section", "subject_code", "subject_name",
+            "teacher_id", "teacher_name", "weekly_slots", "is_lab", "duration_slots",
+            "preferred_room", "paired_section_sync",
+        ])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252102", "Data Structures", "T01", "Dr. Gagandeep Kaur", 3, "FALSE", 1, "113A", "FALSE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "B", "29252102", "Data Structures", "T01", "Dr. Gagandeep Kaur", 3, "FALSE", 1, "113B", "FALSE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252106", "DSTRUC Lab", "T01", "Dr. Gagandeep Kaur", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "B", "29252106", "DSTRUC Lab", "T01", "Dr. Gagandeep Kaur", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252107", "DBMS Lab", "T02", "Dr. Nishant Jain", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "B", "29252107", "DBMS Lab", "T02", "Dr. Nishant Jain", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
+
+        ws_rooms = wb.create_sheet("rooms")
+        ws_rooms.append(["room_code", "room_type", "can_host_theory", "can_host_lab", "capacity", "active"])
+        ws_rooms.append(["PL2-LAB", "BOTH", "TRUE", "TRUE", 40, "TRUE"])
+
+        ws_teachers = wb.create_sheet("teachers")
+        ws_teachers.append(["teacher_id", "name", "department", "max_per_day", "unavailable_slots"])
+        ws_teachers.append(["T01", "Dr. Gagandeep Kaur", "CSD", 4, ""])
+        ws_teachers.append(["T02", "Dr. Nishant Jain", "CSD", 4, ""])
+
+        ws_rules = wb.create_sheet("constraints")
+        ws_rules.append(["rule_id", "session", "branch", "semester", "section", "subject_code", "rule_type", "allowed_days", "time_range", "strength", "notes"])
+        ws_rules.append(["R1", "2026-ODD", "CSD", 3, "A", "29252102", "PIN_DAYS", "MON/THU/FRI", "NONE", "HARD", "DSA on Mon Thu Fri"])
+        ws_rules.append(["R2", "2026-ODD", "ALL", "ALL", "ALL", "ALL", "BLOCK_SLOTS", "MON/TUE/WED/THU/FRI", "13:00-14:00", "HARD", "Lunch break"])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+
+        # Exercise HTTP dry-run upload, error report download, and commit endpoint
+        upload = SimpleUploadedFile(
+            "green_upload.xlsx",
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        dry_resp = client.post(reverse("admin_import_excel"), {"import_file": upload}, follow=True)
+        self.assertEqual(dry_resp.status_code, 200)
+        err_dl_resp = client.get(reverse("admin_download_import_errors"))
+        self.assertEqual(err_dl_resp.status_code, 200)
+        commit_resp = client.post(reverse("admin_import_excel"), {"action": "commit"}, follow=True)
+        self.assertEqual(commit_resp.status_code, 200)
+
+        dry = dry_run_import(buf.getvalue(), "green_upload.xlsx")
+        self.assertTrue(dry["can_commit"], msg=f"Unexpected dry-run errors: {dry}")
+        count_before = TimetableEntry.objects.filter(branch="CSD", semester=3).count()
+        commit_import_payload(dry["payload"])
+        count_after = TimetableEntry.objects.filter(branch="CSD", semester=3).count()
+        self.assertEqual(count_before, count_after)
+
+        # Confirm BOTH room capability updated cleanly
+        pl2 = Room.objects.get(room_name="PL2-LAB")
+        self.assertTrue(pl2.can_host_theory and pl2.can_host_lab)
+
+        res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=12.0)
+        self.assertTrue(res.success, msg=f"Solve after green Excel import failed: {res.message} | {res.diagnostics}")
+        self.assertEqual(res.audit["total_clashes"], 0)
+        dsa_a_days = set(
+            ScheduleSlot.objects.filter(
+                requirement__branch="CSD", requirement__semester=3, requirement__section="A", requirement__subject__code="29252102"
+            ).values_list("day", flat=True)
+        )
+        self.assertTrue(dsa_a_days.issubset({"Monday", "Thursday", "Friday"}))
+
