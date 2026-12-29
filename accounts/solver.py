@@ -76,6 +76,14 @@ def _required_capacity_for_entry(entry: TimetableEntry, settings_obj: ScheduleSe
     return int(getattr(settings_obj, "section_size", 60) or 60)
 
 
+def _room_matches_branch(room: Room, branch: str, allow_all: bool = False) -> bool:
+    rb = (getattr(room, "branch", "ALL") or "ALL").strip().upper()
+    eb = (branch or "").strip().upper()
+    if rb == eb:
+        return True
+    return bool(allow_all and rb == "ALL")
+
+
 def _eligible_rooms_for_entry(
     entry: TimetableEntry,
     theory_rooms: List[Room],
@@ -84,22 +92,31 @@ def _eligible_rooms_for_entry(
     settings_obj: Optional[ScheduleSettings] = None,
 ) -> Tuple[List[Room], Optional[str]]:
     """
-    Enforces Room-Type Matching, Active Status, and Capacity >= Section/Batch Size:
+    Enforces Strict Branch Room Ownership, Room-Type Matching, Active Status,
+    and Capacity >= Section/Batch Size:
+      - CSE rooms/labs are strictly isolated from CSD rooms/labs
       - Inactive rooms (is_active=False) are never eligible
-      - THEORY -> rooms with can_host_theory=True and capacity >= section_size
-      - LAB -> rooms with can_host_lab=True and capacity >= lab_batch_size
-      - PROJECT_WORKSHOP / NEC -> pinned room if active & sized, otherwise any active room meeting capacity
+      - THEORY -> branch rooms with can_host_theory=True and capacity >= section_size
+      - LAB -> branch labs with can_host_lab=True and capacity >= lab_batch_size
+      - PROJECT_WORKSHOP / NEC -> branch rooms (or shared ALL when preferred)
     """
     settings_obj = settings_obj or ScheduleSettings.get_solo()
     req_cap = _required_capacity_for_entry(entry, settings_obj)
     subj_type = entry.subject.type
     pinned = entry.room
+    br = (entry.branch or "").strip().upper()
 
     if pinned:
         if not pinned.is_active:
             return [], (
                 f"Inactive room conflict for {entry.branch}-{entry.semester}{entry.section} "
                 f"'{entry.subject.name}': pinned room '{pinned.room_name}' is marked inactive (active=FALSE)."
+            )
+        if not _room_matches_branch(pinned, br, allow_all=True):
+            return [], (
+                f"Branch room conflict for {entry.branch}-{entry.semester}{entry.section} "
+                f"'{entry.subject.name}': room '{pinned.room_name}' belongs to branch '{pinned.branch}', "
+                f"not '{entry.branch}' (resources are not shared between branches)."
             )
         if pinned.capacity < req_cap:
             return [], (
@@ -115,11 +132,19 @@ def _eligible_rooms_for_entry(
                     f"'{entry.subject.name}': THEORY subject cannot be hosted in LAB-only room '{pinned.room_name}'."
                 )
             return [pinned], None
-        sized = [r for r in theory_rooms if r.is_active and r.capacity >= req_cap]
+        sized = [
+            r for r in theory_rooms
+            if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=False)
+        ]
+        if not sized:
+            sized = [
+                r for r in theory_rooms
+                if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=True)
+            ]
         if not sized:
             return [], (
                 f"Insufficient Theory room capacity for {entry.branch}-{entry.semester}{entry.section} "
-                f"'{entry.subject.name}': no active Theory classroom has capacity >= {req_cap}."
+                f"'{entry.subject.name}': no active {entry.branch} classroom has capacity >= {req_cap}."
             )
         return sized, None
 
@@ -131,17 +156,37 @@ def _eligible_rooms_for_entry(
                     f"'{entry.subject.name}': LAB subject cannot be hosted in THEORY-only room '{pinned.room_name}'."
                 )
             return [pinned], None
-        sized = [r for r in lab_rooms if r.is_active and r.capacity >= req_cap]
+        pref_id = entry.subject.preferred_room_id
+        sized = [
+            r for r in lab_rooms
+            if r.is_active and r.capacity >= req_cap and (
+                _room_matches_branch(r, br, allow_all=False)
+                or (pref_id and r.id == pref_id and _room_matches_branch(r, br, allow_all=True))
+            )
+        ]
+        if not sized:
+            sized = [
+                r for r in lab_rooms
+                if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=True)
+            ]
         if not sized:
             return [], (
                 f"Insufficient Lab room capacity for {entry.branch}-{entry.semester}{entry.section} "
-                f"'{entry.subject.name}': no active Lab room has capacity >= {req_cap}."
+                f"'{entry.subject.name}': no active {entry.branch} lab has capacity >= {req_cap}."
             )
         return sized, None
 
     if pinned:
         return [pinned], None
-    sized = [r for r in all_rooms if r.is_active and r.capacity >= req_cap]
+    sized = [
+        r for r in all_rooms
+        if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=False)
+    ]
+    if not sized:
+        sized = [
+            r for r in all_rooms
+            if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=True)
+        ]
     return (sized if sized else all_rooms), None
 
 
@@ -465,6 +510,7 @@ def format_audit_report(audit: Dict) -> str:
         ("Room / Lab Clashes", audit["room_clashes"]),
         ("Section Clashes", audit["section_clashes"]),
         ("Room Type Violations", audit["room_type_violations"]),
+        ("Branch Room Isolation Violations", audit.get("branch_room_violations", [])),
         ("Room Capacity Violations", audit.get("capacity_violations", [])),
         ("Inactive Room Violations", audit.get("inactive_room_violations", [])),
         ("Weekly Slot Count Violations", audit.get("weekly_slot_violations", [])),
@@ -545,6 +591,7 @@ def audit_schedule(
     room_clashes = []
     section_clashes = []
     room_type_violations = []
+    branch_room_violations = []
     capacity_violations = []
     inactive_room_violations = []
     weekly_slot_violations = []
@@ -580,6 +627,10 @@ def audit_schedule(
 
         if room:
             by_room[(room.id, day, ts)].append(slot)
+            if not _room_matches_branch(room, req.branch, allow_all=True):
+                branch_room_violations.append(
+                    f"Room '{room.room_name}' ({room.branch}) assigned to cross-branch class {req} on {day} {ts}"
+                )
             if not room.is_active:
                 inactive_room_violations.append(
                     f"Inactive room '{room.room_name}' used by {req} on {day} {ts}"
@@ -835,6 +886,7 @@ def audit_schedule(
         + len(room_clashes)
         + len(section_clashes)
         + len(room_type_violations)
+        + len(branch_room_violations)
         + len(capacity_violations)
         + len(inactive_room_violations)
         + len(weekly_slot_violations)
@@ -855,6 +907,7 @@ def audit_schedule(
         "room_clashes": room_clashes,
         "section_clashes": section_clashes,
         "room_type_violations": room_type_violations,
+        "branch_room_violations": branch_room_violations,
         "capacity_violations": capacity_violations,
         "inactive_room_violations": inactive_room_violations,
         "weekly_slot_violations": weekly_slot_violations,
@@ -912,10 +965,15 @@ def _assign_rooms_stage2(
             score = 0
             if pref_room_id and rm.id == pref_room_id:
                 score += 100
-            elif entry.subject.type == "THEORY" and rm.room_type == "THEORY":
+            elif rm.branch.upper() == entry.branch.upper():
+                score += 25
+            if entry.subject.type == "THEORY" and rm.room_type == "THEORY":
                 score += 20
             elif entry.subject.type == "PROJECT_WORKSHOP" and rm.can_host_theory:
                 score += 5
+            if entry.semester in (5, 6) and entry.room is None and rm.can_host_theory:
+                # Encourage 3rd-year dynamic borrowing from any free branch classroom
+                score += 10
             if score:
                 obj_terms.append(score * v)
 
@@ -1075,6 +1133,9 @@ def solve_global_timetable(
     locked_theory_used = defaultdict(int)
     locked_lab_used = defaultdict(int)
     locked_total_used = defaultdict(int)
+    locked_br_theory_used = defaultdict(int)
+    locked_br_lab_used = defaultdict(int)
+    locked_br_total_used = defaultdict(int)
 
     for ls in locked_slots:
         d_idx = day_to_idx.get(ls.day)
@@ -1087,10 +1148,14 @@ def solve_global_timetable(
         if rm:
             locked_room_busy.add((rm.id, d_idx, s_idx))
             locked_total_used[(d_idx, s_idx)] += 1
+            rb = (rm.branch or "ALL").strip().upper()
+            locked_br_total_used[(rb, d_idx, s_idx)] += 1
             if rm.can_host_theory and not rm.can_host_lab:
                 locked_theory_used[(d_idx, s_idx)] += 1
+                locked_br_theory_used[(rb, d_idx, s_idx)] += 1
             elif rm.can_host_lab and not rm.can_host_theory:
                 locked_lab_used[(d_idx, s_idx)] += 1
+                locked_br_lab_used[(rb, d_idx, s_idx)] += 1
 
     # ---------------- STAGE 1: TIME-SLOT OPTIMIZATION ----------------
     model = cp_model.CpModel()
@@ -1110,6 +1175,9 @@ def solve_global_timetable(
     theory_pool_occ = defaultdict(list)
     lab_pool_occ = defaultdict(list)
     total_pool_occ = defaultdict(list)
+    branch_theory_pool_occ = defaultdict(list)
+    branch_lab_pool_occ = defaultdict(list)
+    branch_total_pool_occ = defaultdict(list)
 
     objective_terms = []
     entry_lookup = {e.id: e for e in entries}
@@ -1182,10 +1250,13 @@ def solve_global_timetable(
 
             if entry.subject.type == "THEORY" or (pinned and pinned.room_type == "THEORY"):
                 theory_pool_occ[(d_idx, s_idx)].append(var)
+                branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
             elif pinned and pinned.room_type == "LAB":
                 lab_pool_occ[(d_idx, s_idx)].append(var)
+                branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
             if pinned or eff_tid is not None:
                 total_pool_occ[(d_idx, s_idx)].append(var)
+                branch_total_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
             continue
 
         if entry.session_block_hours == 2:
@@ -1245,12 +1316,17 @@ def solve_global_timetable(
                             sec_batch_occ[(sec_key, sb, d_idx, s_occ)].append(var)
                         if is_lab_entry or (pinned and pinned.can_host_lab and not pinned.can_host_theory):
                             lab_pool_occ[(d_idx, s_occ)].append(var)
+                            branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
                         elif pinned and pinned.can_host_theory and not pinned.can_host_lab:
                             theory_pool_occ[(d_idx, s_occ)].append(var)
+                            branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
                         elif v_th is not None:
                             theory_pool_occ[(d_idx, s_occ)].append(v_th)
                             lab_pool_occ[(d_idx, s_occ)].append(v_lb)
+                            branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(v_th)
+                            branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(v_lb)
                         total_pool_occ[(d_idx, s_occ)].append(var)
+                        branch_total_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
 
                     if is_lab_entry:
                         for sb in entry_target_batches:
@@ -1322,9 +1398,12 @@ def solve_global_timetable(
                         pinned and pinned.can_host_theory and not pinned.can_host_lab
                     ):
                         theory_pool_occ[(d_idx, s_idx)].append(var)
+                        branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
                     elif pinned and pinned.can_host_lab and not pinned.can_host_theory:
                         lab_pool_occ[(d_idx, s_idx)].append(var)
+                        branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
                     total_pool_occ[(d_idx, s_idx)].append(var)
+                    branch_total_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
 
                     soft_score = (
                         SLOT_WEIGHTS.get(s_idx, 0)
@@ -1478,7 +1557,24 @@ def solve_global_timetable(
                         model.Add(b2b >= sum(occ1) + sum(occ2) - 1)
                         objective_terms.append(-sec_weight * b2b)
 
-    # Exact room-pool capacity per (day, slot)
+    # Exact global AND per-branch room-pool capacity per (day, slot)
+    active_branches = sorted({e.branch.upper() for e in entries})
+    br_theory_counts = {
+        br: len([r for r in theory_rooms if _room_matches_branch(r, br, allow_all=False)])
+        or len([r for r in theory_rooms if _room_matches_branch(r, br, allow_all=True)])
+        for br in active_branches
+    }
+    br_lab_counts = {
+        br: len([r for r in lab_rooms if _room_matches_branch(r, br, allow_all=False)])
+        or len([r for r in lab_rooms if _room_matches_branch(r, br, allow_all=True)])
+        for br in active_branches
+    }
+    br_all_counts = {
+        br: len([r for r in all_rooms if _room_matches_branch(r, br, allow_all=False)])
+        or len([r for r in all_rooms if _room_matches_branch(r, br, allow_all=True)])
+        for br in active_branches
+    }
+
     for d_idx in range(num_days):
         for s_idx in range(num_slots):
             t_cap = len(theory_rooms) - locked_theory_used[(d_idx, s_idx)]
@@ -1490,6 +1586,16 @@ def solve_global_timetable(
                 model.Add(sum(lab_pool_occ[(d_idx, s_idx)]) <= max(0, l_cap))
             if total_pool_occ[(d_idx, s_idx)]:
                 model.Add(sum(total_pool_occ[(d_idx, s_idx)]) <= max(0, all_cap))
+            for br in active_branches:
+                bt_cap = br_theory_counts[br] - locked_br_theory_used[(br, d_idx, s_idx)]
+                bl_cap = br_lab_counts[br] - locked_br_lab_used[(br, d_idx, s_idx)]
+                ba_cap = br_all_counts[br] - locked_br_total_used[(br, d_idx, s_idx)]
+                if branch_theory_pool_occ[(br, d_idx, s_idx)]:
+                    model.Add(sum(branch_theory_pool_occ[(br, d_idx, s_idx)]) <= max(0, bt_cap))
+                if branch_lab_pool_occ[(br, d_idx, s_idx)]:
+                    model.Add(sum(branch_lab_pool_occ[(br, d_idx, s_idx)]) <= max(0, bl_cap))
+                if branch_total_pool_occ[(br, d_idx, s_idx)]:
+                    model.Add(sum(branch_total_pool_occ[(br, d_idx, s_idx)]) <= max(0, ba_cap))
 
     # Soft teacher daily load cap
     teacher_map = {

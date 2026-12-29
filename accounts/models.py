@@ -75,6 +75,12 @@ class Room(models.Model):
     ]
 
     room_name = models.CharField(max_length=100, unique=True)
+    branch = models.CharField(
+        max_length=50,
+        default="ALL",
+        db_index=True,
+        help_text="Owning department/branch (e.g. CSE, CSD) or ALL if shared/legacy.",
+    )
     room_type = models.CharField(max_length=50, choices=ROOM_TYPE_CHOICES)
     can_host_theory = models.BooleanField(default=True)
     can_host_lab = models.BooleanField(default=False)
@@ -97,8 +103,20 @@ class Room(models.Model):
             self.can_host_lab = True
         super().save(*args, **kwargs)
 
+    @property
+    def display_label(self) -> str:
+        aliases = {
+            "PL1-LAB": "PL1",
+            "PL2-LAB": "PL2",
+            "PL3-LAB": "PL3",
+            "PL4-LAB": "PL4",
+            "PL5-LAB": "PL5",
+            "CC-LAB": "CCL",
+        }
+        return aliases.get(self.room_name.upper(), self.room_name)
+
     def __str__(self):
-        return f"{self.room_name} [{self.room_type}]"
+        return f"{self.display_label} [{self.room_type}]"
 
 
 class Subject(models.Model):

@@ -175,12 +175,17 @@ table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.ed
                             </td>
                             <td><input type="number" name="alloc_{{ forloop.counter0 }}_duration_slots" min="1" max="2" value="{{ a.duration_slots }}"></td>
                             <td>
+                                {% if is_third_year and not a.is_lab %}
+                                    <span class="ro-txt">Auto (3rd-Yr Free Pool)</span>
+                                    <input type="hidden" name="alloc_{{ forloop.counter0 }}_preferred_room" value="">
+                                {% else %}
                                 <select name="alloc_{{ forloop.counter0 }}_preferred_room">
-                                    <option value="">Auto</option>
-                                    {% for rm in ws.rooms %}
+                                    <option value="">Auto ({{ branch }})</option>
+                                    {% for rm in branch_rooms %}
                                         <option value="{{ rm.room_code }}" {% if a.preferred_room == rm.room_code %}selected{% endif %}>{{ rm.room_code }}</option>
                                     {% endfor %}
                                 </select>
+                                {% endif %}
                             </td>
                             <td>
                                 <select name="alloc_{{ forloop.counter0 }}_paired_section_sync">
@@ -264,12 +269,20 @@ table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.ed
             <div class="tbl-wrap">
                 <table class="edit-tbl">
                     <thead>
-                        <tr><th>Room Code</th><th>Room Type</th><th>Can Host Theory</th><th>Can Host Lab</th><th>Capacity</th><th>Active</th><th>Del</th></tr>
+                        <tr><th>Room Code</th><th>Branch</th><th>Room Type</th><th>Can Host Theory</th><th>Can Host Lab</th><th>Capacity</th><th>Active</th><th>Del</th></tr>
                     </thead>
                     <tbody>
                         {% for rm in ws.rooms %}
                         <tr>
                             <td><input type="text" name="room_{{ forloop.counter0 }}_room_code" value="{{ rm.room_code }}"></td>
+                            <td>
+                                <select name="room_{{ forloop.counter0 }}_branch">
+                                    <option value="ALL" {% if rm.branch == "ALL" %}selected{% endif %}>ALL (Shared)</option>
+                                    {% for br in branches %}
+                                        <option value="{{ br.name }}" {% if rm.branch == br.name %}selected{% endif %}>{{ br.name }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
                             <td>
                                 <select name="room_{{ forloop.counter0 }}_room_type">
                                     {% for rt in room_types %}
@@ -289,6 +302,7 @@ table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.ed
             </div>
             <div class="add-strip">
                 <div class="field"><label>Room Code</label><input type="text" name="new_room_code" placeholder="e.g. LT3"></div>
+                <div class="field"><label>Branch</label><select name="new_room_branch">{% for br in branches %}<option value="{{ br.name }}" {% if br.name == branch %}selected{% endif %}>{{ br.name }}</option>{% endfor %}<option value="ALL">ALL</option></select></div>
                 <div class="field"><label>Type</label><select name="new_room_type">{% for rt in room_types %}<option value="{{ rt }}">{{ rt }}</option>{% endfor %}</select></div>
                 <div class="field"><label>Capacity</label><input type="number" name="new_room_capacity" value="70" min="1"></div>
                 <div class="field"><button type="submit" name="action" value="add_room" class="nav-pill blue" style="width:100%;">+ Add Room</button></div>

@@ -17,6 +17,7 @@ from accounts.models import (
     Branch,
     BranchSemesterAssignment,
     PolicyVersion,
+    Program,
     Room,
     ScheduleSettings,
     ScheduleSlot,
@@ -31,6 +32,7 @@ from accounts.solver import (
     audit_schedule,
     solve_global_timetable,
 )
+from accounts.sync import sync_branch_semester_to_sections
 from seed_data import seed_all
 
 
@@ -74,6 +76,10 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(BranchSemesterAssignment.objects.count(), 96)
         self.assertEqual(TimetableEntry.objects.count(), 192)
         self.assertEqual(ScheduleSlot.objects.count(), 0)
+
+        # Full 4-year global stress solve across CSD needs 5 CSD classrooms (170h > 3*35=105h)
+        Room.objects.create(room_name="CSD-R4", branch="CSD", room_type="THEORY", capacity=70)
+        Room.objects.create(room_name="CSD-R5", branch="CSD", room_type="THEORY", capacity=70)
 
         gen_resp = client.post(
             reverse("admin_panel"),
@@ -181,9 +187,9 @@ class TimetableSystemTestCase(TestCase):
         s_nec = Subject.objects.get(branch__name="CSD", semester_id=3, code="29252114")
 
         room_a = Room.objects.get(room_name="LT2")
-        room_b = Room.objects.get(room_name="113B")
+        room_b = Room.objects.get(room_name="SH8")
 
-        # Theory gets separate rooms for Sec A (LT2) and Sec B (113B)
+        # Theory gets separate rooms for Sec A (LT2) and Sec B (SH8)
         client.post(
             reverse("teacher_input"),
             {
@@ -222,7 +228,7 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(gen_resp.status_code, 200)
         self.assertContains(gen_resp, "Activity Based")
 
-        # Verify separate classrooms used for Theory Sec A (LT2) vs Sec B (113B)
+        # Verify separate classrooms used for Theory Sec A (LT2) vs Sec B (SH8)
         th_a_slots = ScheduleSlot.objects.filter(
             requirement__branch="CSD", requirement__semester=3, requirement__section="A", requirement__subject=s_th
         ).select_related("assigned_room")
@@ -232,7 +238,7 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(th_a_slots.count(), 3)
         self.assertEqual(th_b_slots.count(), 3)
         self.assertTrue(all(s.assigned_room.room_name == "LT2" for s in th_a_slots))
-        self.assertTrue(all(s.assigned_room.room_name == "113B" for s in th_b_slots))
+        self.assertTrue(all(s.assigned_room.room_name == "SH8" for s in th_b_slots))
 
         # Verify NEC ran with no fixed teacher on Tuesday 5-6 PM
         nec_slots = ScheduleSlot.objects.filter(
@@ -344,8 +350,10 @@ class TimetableSystemTestCase(TestCase):
 
     def test_rbac_student_vs_teacher_access(self):
         seed_all(reset=True, include_mappings=True)
-        res = solve_global_timetable(time_limit_seconds=20.0)
-        self.assertTrue(res.success)
+        Room.objects.create(room_name="CSD-R4", branch="CSD", room_type="THEORY", capacity=70)
+        Room.objects.create(room_name="CSD-R5", branch="CSD", room_type="THEORY", capacity=70)
+        res = solve_global_timetable(time_limit_seconds=25.0)
+        self.assertTrue(res.success, msg=f"RBAC global solve failed: {res.message} | {res.diagnostics}")
 
         client = Client()
         client.get(reverse("select_role", args=["student"]))
@@ -666,8 +674,8 @@ class TimetableSystemTestCase(TestCase):
             "teacher_id", "teacher_name", "weekly_slots", "is_lab", "duration_slots",
             "preferred_room", "paired_section_sync",
         ])
-        ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252102", "Data Structures", "T01", "Dr. Gagandeep Kaur", 3, "FALSE", 1, "113A", "FALSE"])
-        ws_alloc.append(["2026-ODD", "CSD", 3, "B", "29252102", "Data Structures", "T01", "Dr. Gagandeep Kaur", 3, "FALSE", 1, "113B", "FALSE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252102", "Data Structures", "T01", "Dr. Gagandeep Kaur", 3, "FALSE", 1, "004", "FALSE"])
+        ws_alloc.append(["2026-ODD", "CSD", 3, "B", "29252102", "Data Structures", "T01", "Dr. Gagandeep Kaur", 3, "FALSE", 1, "LT2", "FALSE"])
         ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252106", "DSTRUC Lab", "T01", "Dr. Gagandeep Kaur", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
         ws_alloc.append(["2026-ODD", "CSD", 3, "B", "29252106", "DSTRUC Lab", "T01", "Dr. Gagandeep Kaur", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
         ws_alloc.append(["2026-ODD", "CSD", 3, "A", "29252107", "DBMS Lab", "T02", "Dr. Nishant Jain", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
@@ -847,10 +855,10 @@ class TimetableSystemTestCase(TestCase):
             "section", "subject_code", "subject_name", "teacher_id", "teacher_name",
             "weekly_slots", "is_lab", "duration_slots", "preferred_room", "paired_section_sync",
         ])
-        ws1.append(["A", "29252102", "Data Structures", t1.teacher_code, "Display Only Wrong Name", 3, "FALSE", 1, "113A", "FALSE"])
-        ws1.append(["B", "29252102", "Data Structures", t1.teacher_code, "", 3, "FALSE", 1, "113B", "FALSE"])
+        ws1.append(["A", "29252102", "Data Structures", t1.teacher_code, "Display Only Wrong Name", 3, "FALSE", 1, "004", "FALSE"])
+        ws1.append(["B", "29252102", "Data Structures", t1.teacher_code, "", 3, "FALSE", 1, "LT2", "FALSE"])
         ws1.append(["A", "29252103", "Software Engineering", t3.teacher_code, "", 3, "FALSE", 1, "LT2", "FALSE"])
-        ws1.append(["B", "29252103", "Software Engineering", t3.teacher_code, "", 3, "FALSE", 1, "113B", "FALSE"])
+        ws1.append(["B", "29252103", "Software Engineering", t3.teacher_code, "", 3, "FALSE", 1, "004", "FALSE"])
         ws1.append(["A", "29252106", "DSTRUC Lab", t1.teacher_code, "", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
         ws1.append(["B", "29252106", "DSTRUC Lab", t1.teacher_code, "", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
         ws1.append(["A", "29252107", "DBMS Lab", t2.teacher_code, "", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
@@ -884,8 +892,7 @@ class TimetableSystemTestCase(TestCase):
         ws4 = wb4.active
         ws4.append(["room_code", "room_type", "can_host_theory", "can_host_lab", "capacity", "active"])
         ws4.append(["LT2", "LECTURE", "TRUE", "FALSE", 140, "TRUE"])
-        ws4.append(["113A", "CLASSROOM", "TRUE", "FALSE", 70, "TRUE"])
-        ws4.append(["113B", "CLASSROOM", "TRUE", "FALSE", 70, "TRUE"])
+        ws4.append(["004", "CLASSROOM", "TRUE", "FALSE", 70, "TRUE"])
         ws4.append(["SH8", "CLASSROOM", "TRUE", "FALSE", 70, "FALSE"])
         ws4.append(["PL1-LAB", "LAB", "FALSE", "TRUE", 35, "TRUE"])
         ws4.append(["PL2-LAB", "BOTH", "TRUE", "TRUE", 40, "TRUE"])
@@ -1128,6 +1135,207 @@ class TimetableSystemTestCase(TestCase):
         self.assertContains(resp, "8 batches")
         self.assertContains(resp, "0 clashes")
         self.assertContains(resp, "Active Rotation Schedule")
+
+    def test_branch_room_ui_filtering_and_year3_no_room_input(self):
+        seed_all(reset=True, include_mappings=False)
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        client.get(reverse("select_role", args=["teacher"]))
+
+        # CSE Year 1 shows ONLY CSE rooms/labs
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": "1"})
+        resp_cse_1 = client.get(reverse("teacher_input"))
+        self.assertEqual(resp_cse_1.status_code, 200)
+        self.assertFalse(resp_cse_1.context["is_third_year"])
+        cse_room_names = {r.room_name for r in resp_cse_1.context["rooms"]}
+        self.assertEqual(
+            cse_room_names,
+            {"113A", "113B", "SH1", "105", "119", "PL3-LAB", "PL4-LAB", "CC-LAB"},
+        )
+        for csd_room in ("SH8", "004", "LT2", "PL1-LAB", "PL2-LAB", "PL5-LAB"):
+            self.assertNotIn(csd_room, cse_room_names)
+
+        # CSD Year 2 shows ONLY CSD rooms/labs
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSD", "semester": "3"})
+        resp_csd_3 = client.get(reverse("teacher_input"))
+        self.assertEqual(resp_csd_3.status_code, 200)
+        self.assertFalse(resp_csd_3.context["is_third_year"])
+        csd_room_names = {r.room_name for r in resp_csd_3.context["rooms"]}
+        self.assertEqual(
+            csd_room_names,
+            {"SH8", "004", "LT2", "PL1-LAB", "PL2-LAB", "PL5-LAB"},
+        )
+
+        # Year 3 (Sem 5) hides room dropdowns and clears manual room assignments
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": "5"})
+        resp_cse_5 = client.get(reverse("teacher_input"))
+        self.assertEqual(resp_cse_5.status_code, 200)
+        self.assertTrue(resp_cse_5.context["is_third_year"])
+        self.assertContains(resp_cse_5, "Auto-Assigned (No Room Input Needed)")
+        self.assertNotContains(resp_cse_5, 'name="room_id"')
+
+        cse = Branch.objects.get(name="CSE")
+        subj5 = Subject.objects.filter(branch=cse, semester_id=5, type="THEORY").first()
+        t5 = Teacher.objects.filter(department="CSE").first()
+        room_105 = Room.objects.get(room_name="105")
+        resp_save = client.post(
+            reverse("teacher_input"),
+            {
+                "action": "add",
+                "subject": str(subj5.id),
+                "teacher_id": str(t5.id),
+                "duration": "3",
+                "room_id": str(room_105.id),
+                "room_sec_b_id": str(room_105.id),
+            },
+            follow=True,
+        )
+        self.assertEqual(resp_save.status_code, 200)
+        saved_bsa = BranchSemesterAssignment.objects.get(branch="CSE", semester=5, subject=subj5)
+        self.assertIsNone(saved_bsa.room)
+        self.assertIsNone(saved_bsa.room_sec_b)
+
+    def test_year3_auto_borrows_freed_year1_year2_rooms_and_never_shares_branches(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        csd = Branch.objects.get(name="CSD")
+        cse_teachers = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        csd_teachers = list(Teacher.objects.filter(department="CSD").order_by("id"))
+
+        # CSE Year 1 uses 113A/113B, Year 2 uses SH1/105, leaving 119 free + freeing 113A/113B/SH1/105 during labs.
+        r113a = Room.objects.get(room_name="113A")
+        r113b = Room.objects.get(room_name="113B")
+        rsh1 = Room.objects.get(room_name="SH1")
+        r105 = Room.objects.get(room_name="105")
+        pl3 = Room.objects.get(room_name="PL3-LAB")
+        pl4 = Room.objects.get(room_name="PL4-LAB")
+        ccl = Room.objects.get(room_name="CC-LAB")
+
+        cse_1_th = list(Subject.objects.filter(branch=cse, semester_id=1, type="THEORY")[:2])
+        cse_1_lab = list(Subject.objects.filter(branch=cse, semester_id=1, type="LAB")[:2])
+        for idx, s in enumerate(cse_1_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=1, subject=s, teacher=cse_teachers[idx],
+                weekly_hours=3, room=r113a, room_sec_b=r113b,
+            )
+        for idx, s in enumerate(cse_1_lab):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=1, subject=s, teacher=cse_teachers[2 + idx],
+                weekly_hours=2, room=pl3 if idx == 0 else pl4, room_sec_b=ccl,
+            )
+
+        cse_2_th = list(Subject.objects.filter(branch=cse, semester_id=3, type="THEORY")[:2])
+        cse_2_lab = list(Subject.objects.filter(branch=cse, semester_id=3, type="LAB")[:2])
+        for idx, s in enumerate(cse_2_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=3, subject=s, teacher=cse_teachers[4 + idx],
+                weekly_hours=3, room=rsh1, room_sec_b=r105,
+            )
+        for idx, s in enumerate(cse_2_lab):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=3, subject=s, teacher=cse_teachers[6 + idx],
+                weekly_hours=2, room=pl4 if idx == 0 else ccl, room_sec_b=pl3,
+            )
+
+        # Year 3 (Sem 5) with NO room inputs (room=None, room_sec_b=None)
+        cse_3_th = list(Subject.objects.filter(branch=cse, semester_id=5, type="THEORY")[:3])
+        for idx, s in enumerate(cse_3_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=5, subject=s, teacher=cse_teachers[8 + idx],
+                weekly_hours=3, room=None, room_sec_b=None,
+            )
+
+        # Also schedule CSD Sem 1 concurrently to verify strict branch isolation
+        rsh8 = Room.objects.get(room_name="SH8")
+        r004 = Room.objects.get(room_name="004")
+        csd_1_th = list(Subject.objects.filter(branch=csd, semester_id=1, type="THEORY")[:2])
+        for idx, s in enumerate(csd_1_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSD", semester=1, subject=s, teacher=csd_teachers[idx],
+                weekly_hours=3, room=rsh8, room_sec_b=r004,
+            )
+
+        sync_branch_semester_to_sections()
+        res = solve_global_timetable(time_limit_seconds=15.0)
+        self.assertTrue(res.success, f"Solve failed: {res.message} | {res.diagnostics}")
+        audit = audit_schedule()
+        self.assertEqual(audit["total_clashes"], 0, f"Audit failed: {audit}")
+
+        # Verify Year 3 CSE slots only use CSE classrooms and never touch CSD rooms
+        yr3_slots = ScheduleSlot.objects.filter(requirement__branch="CSE", requirement__semester=5)
+        self.assertEqual(yr3_slots.count(), 18)  # 3 theory subjects * 3 hrs * 2 sections
+        yr3_rooms = {s.assigned_room.room_name for s in yr3_slots if s.assigned_room}
+        self.assertTrue(yr3_rooms.issubset({"113A", "113B", "SH1", "105", "119"}))
+        for csd_r in ("SH8", "004", "LT2", "PL1-LAB", "PL2-LAB", "PL5-LAB"):
+            self.assertNotIn(csd_r, yr3_rooms)
+
+        # Verify CSD slots only use CSD classrooms
+        csd_rooms = {
+            s.assigned_room.room_name
+            for s in ScheduleSlot.objects.filter(requirement__branch="CSD")
+            if s.assigned_room
+        }
+        self.assertTrue(csd_rooms.issubset({"SH8", "004", "LT2", "PL1-LAB", "PL2-LAB", "PL5-LAB"}))
+
+    def test_admin_panel_branch_and_room_branch_crud(self):
+        seed_all(reset=True, include_mappings=False)
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+
+        # Add a new Branch
+        btech = Program.objects.get(name="B.Tech")
+        resp_b = client.post(
+            reverse("admin_branch_save"),
+            {"branch_name": "IT", "full_name": "Information Technology", "program_id": str(btech.id)},
+            follow=True,
+        )
+        self.assertEqual(resp_b.status_code, 200)
+        it_branch = Branch.objects.get(name="IT")
+        self.assertEqual(it_branch.full_name, "Information Technology")
+
+        # Add a Room assigned to branch IT
+        resp_r = client.post(
+            reverse("admin_room_save"),
+            {
+                "room_name": "IT-201",
+                "branch": "IT",
+                "room_type": "THEORY",
+                "capacity": "65",
+                "can_host_theory": "on",
+                "is_active": "on",
+            },
+            follow=True,
+        )
+        self.assertEqual(resp_r.status_code, 200)
+        it_room = Room.objects.get(room_name="IT-201")
+        self.assertEqual(it_room.branch, "IT")
+
+        # Reassign Room branch to CSE
+        resp_r_edit = client.post(
+            reverse("admin_room_save"),
+            {
+                "room_id": str(it_room.id),
+                "room_name": "IT-201",
+                "branch": "CSE",
+                "room_type": "THEORY",
+                "capacity": "70",
+                "can_host_theory": "on",
+                "is_active": "on",
+            },
+            follow=True,
+        )
+        self.assertEqual(resp_r_edit.status_code, 200)
+        it_room.refresh_from_db()
+        self.assertEqual(it_room.branch, "CSE")
+
+        # Delete Room and Branch cleanly
+        client.post(reverse("admin_room_delete", args=[it_room.id]), follow=True)
+        self.assertFalse(Room.objects.filter(id=it_room.id).exists())
+        client.post(reverse("admin_branch_delete", args=[it_branch.id]), follow=True)
+        self.assertFalse(Branch.objects.filter(id=it_branch.id).exists())
+
 
 
 

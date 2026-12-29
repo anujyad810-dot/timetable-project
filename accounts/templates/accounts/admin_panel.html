@@ -276,12 +276,52 @@
 
         {% if tab == 'rooms' %}
         <div class="panel-card">
+            <h3>Manage Branches (Departments)</h3>
+            <form method="post" action="{% url 'admin_branch_save' %}" style="padding:0; margin-bottom:14px;">
+                {% csrf_token %}
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Program</label>
+                        <select name="program_id">
+                            {% for p in programs %}
+                                <option value="{{ p.id }}">{{ p.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field"><label>Branch Code</label><input type="text" name="branch_name" placeholder="e.g. CSE, CSD, IT" required></div>
+                    <div class="field wide"><label>Full Branch Name</label><input type="text" name="full_name" placeholder="e.g. Information Technology"></div>
+                    <div class="field"><button type="submit" class="btn-pill blue" style="width:100%;">+ Add Branch</button></div>
+                </div>
+            </form>
+            <div class="section-chips">
+                {% for b in branches %}
+                    <span class="badge-ok" style="display:inline-flex; align-items:center; gap:8px;">
+                        {{ b.name }}{% if b.full_name %} — {{ b.full_name }}{% endif %}
+                        <form method="post" action="{% url 'admin_branch_delete' b.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete branch {{ b.name|escapejs }}?');">
+                            {% csrf_token %}
+                            <button type="submit" style="border:none; background:none; color:#b71c1c; font-weight:700; cursor:pointer;" title="Remove Branch">&times;</button>
+                        </form>
+                    </span>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="panel-card">
             <h3>Add / Edit Classroom or Laboratory</h3>
             <form method="post" action="{% url 'admin_room_save' %}" style="padding:0;">
                 {% csrf_token %}
                 <input type="hidden" name="room_id" id="r_id">
                 <div class="form-grid">
                     <div class="field"><label>Room / Lab Name</label><input type="text" name="room_name" id="r_name" required></div>
+                    <div class="field">
+                        <label>Branch Ownership</label>
+                        <select name="branch" id="r_branch">
+                            <option value="ALL">Shared / General (ALL)</option>
+                            {% for b in branches %}
+                                <option value="{{ b.name }}">{{ b.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
                     <div class="field">
                         <label>Room Type</label>
                         <select name="room_type" id="r_type">
@@ -293,7 +333,7 @@
                     <div class="field"><label>Capacity</label><input type="number" name="capacity" id="r_cap" min="10" max="200" value="60"></div>
                     <div class="field">
                         <button type="submit" class="btn-pill green">Save Room</button>
-                        <button type="button" class="btn-pill" onclick="document.getElementById('r_id').value='';document.getElementById('r_name').value='';">Clear</button>
+                        <button type="button" class="btn-pill" onclick="document.getElementById('r_id').value='';document.getElementById('r_name').value='';document.getElementById('r_branch').value='ALL';">Clear</button>
                     </div>
                 </div>
             </form>
@@ -301,15 +341,16 @@
 
         <div class="panel-card admin-table-wrap">
             <table class="admin-table">
-                <thead><tr><th>Room Name</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Room Name</th><th>Branch</th><th>Type</th><th>Capacity</th><th>Actions</th></tr></thead>
                 <tbody>
                     {% for r in rooms %}
                     <tr>
-                        <td><strong>{{ r.room_name }}</strong></td>
+                        <td><strong>{{ r.display_label }}</strong>{% if r.display_label != r.room_name %} <small>({{ r.room_name }})</small>{% endif %}</td>
+                        <td><span class="badge-ok">{{ r.branch|default:"ALL" }}</span></td>
                         <td>{{ r.room_type }}</td>
                         <td>{{ r.capacity }}</td>
                         <td>
-                            <button type="button" class="mini-btn mini-edit" onclick="editRoom('{{ r.id }}', '{{ r.room_name|escapejs }}', '{{ r.room_type }}', '{{ r.capacity }}')">Edit</button>
+                            <button type="button" class="mini-btn mini-edit" onclick="editRoom('{{ r.id }}', '{{ r.room_name|escapejs }}', '{{ r.branch|default:"ALL"|escapejs }}', '{{ r.room_type }}', '{{ r.capacity }}')">Edit</button>
                             <form method="post" action="{% url 'admin_room_delete' r.id %}" style="display:inline; padding:0;" onsubmit="return confirm('Delete room {{ r.room_name|escapejs }}?');">
                                 {% csrf_token %}
                                 <button type="submit" class="mini-btn mini-del">Delete</button>
@@ -774,6 +815,7 @@
                         <tr><td>Zero Room / Lab Clash</td><td>{{ audit.room_clashes|length }}</td><td>{{ audit.room_clashes|join:"; "|default:"0 Room Clashes" }}</td></tr>
                         <tr><td>Zero Batch / Section Clash</td><td>{{ audit.section_clashes|length }}</td><td>{{ audit.section_clashes|join:"; "|default:"0 Section Clashes" }}</td></tr>
                         <tr><td>Room Type Matching (Theory vs Lab)</td><td>{{ audit.room_type_violations|length }}</td><td>{{ audit.room_type_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Branch Room Isolation (CSE vs CSD)</td><td>{{ audit.branch_room_violations|length }}</td><td>{{ audit.branch_room_violations|join:"; "|default:"Passed" }}</td></tr>
                         <tr><td>Room Capacity &gt;= Section / Lab Batch Size</td><td>{{ audit.capacity_violations|length }}</td><td>{{ audit.capacity_violations|join:"; "|default:"Passed" }}</td></tr>
                         <tr><td>Active Rooms Only (active = TRUE)</td><td>{{ audit.inactive_room_violations|length }}</td><td>{{ audit.inactive_room_violations|join:"; "|default:"Passed" }}</td></tr>
                         <tr><td>Weekly Slot Counts == weekly_slots</td><td>{{ audit.weekly_slot_violations|length }}</td><td>{{ audit.weekly_slot_violations|join:"; "|default:"Passed" }}</td></tr>
@@ -845,9 +887,10 @@
             document.getElementById('rl_active').checked = Boolean(active);
             window.scrollTo({top: 0, behavior: 'smooth'});
         }
-        function editRoom(id, name, type, cap) {
+        function editRoom(id, name, branch, type, cap) {
             document.getElementById('r_id').value = id;
             document.getElementById('r_name').value = name;
+            document.getElementById('r_branch').value = branch || 'ALL';
             document.getElementById('r_type').value = type;
             document.getElementById('r_cap').value = cap;
             window.scrollTo({top: 0, behavior: 'smooth'});

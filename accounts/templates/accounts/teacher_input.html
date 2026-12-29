@@ -364,24 +364,34 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
                                 {% endfor %}
                             </select>
                         </div>
+                        {% if is_third_year %}
                         <div class="select-card">
-                            <h4 id="ti_room_a_label">Room — Section A</h4>
+                            <h4>Room Allocation (3rd Year Automatic)</h4>
+                            <div style="background:rgba(39,174,96,0.22); border:1px solid #2ecc71; border-radius:8px; padding:10px; font-size:0.82rem; line-height:1.45;">
+                                <strong>Auto-Assigned (No Room Input Needed):</strong><br>
+                                3rd-year classes are automatically allocated from free <strong>{{ branch }}</strong> classrooms—including rooms freed whenever 1st or 2nd year sections are in labs.
+                            </div>
+                        </div>
+                        {% else %}
+                        <div class="select-card">
+                            <h4 id="ti_room_a_label">Room — Section A ({{ branch }} Only)</h4>
                             <select name="room_id" id="ti_room_a">
-                                <option value="">Auto-Assign Optimal Room (OR-Tools)</option>
+                                <option value="">Auto-Assign Optimal {{ branch }} Room</option>
                                 {% for r in rooms %}
-                                <option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }}, Cap {{ r.capacity }})</option>
+                                <option value="{{ r.id }}">{{ r.display_label }} ({{ r.room_type }}, Cap {{ r.capacity }})</option>
                                 {% endfor %}
                             </select>
                         </div>
                         <div class="select-card">
-                            <h4>Room — Section B (Classroom)</h4>
+                            <h4>Room — Section B ({{ branch }} Classroom)</h4>
                             <select name="room_sec_b_id" id="ti_room_b">
-                                <option value="" id="ti_room_b_blank">Auto-Assign Optimal Room (OR-Tools)</option>
+                                <option value="" id="ti_room_b_blank">Auto-Assign Optimal {{ branch }} Room</option>
                                 {% for r in rooms %}
-                                <option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }}, Cap {{ r.capacity }})</option>
+                                <option value="{{ r.id }}">{{ r.display_label }} ({{ r.room_type }}, Cap {{ r.capacity }})</option>
                                 {% endfor %}
                             </select>
                         </div>
+                        {% endif %}
                         <div class="select-card">
                             <h4>Hours (per week)</h4>
                             <input type="number" name="duration" id="ti_duration" min="1" max="6" value="3" required>
@@ -466,15 +476,17 @@ function updateTeacherInputFields() {
     var roomALbl = document.getElementById('ti_room_a_label');
     var roomBSel = document.getElementById('ti_room_b');
     var roomBBlank = document.getElementById('ti_room_b_blank');
-    if (stype === 'LAB') {
-        roomALbl.textContent = 'Shared Lab Room (Sec A & B)';
-        roomBSel.value = '';
-        roomBSel.disabled = true;
-        roomBBlank.textContent = 'Shared Lab Pool (Auto-Assigned)';
-    } else {
-        roomALbl.textContent = 'Room — Section A (Classroom)';
-        roomBSel.disabled = false;
-        roomBBlank.textContent = 'Auto-Assign Optimal Room (OR-Tools)';
+    if (roomALbl && roomBSel && roomBBlank) {
+        if (stype === 'LAB') {
+            roomALbl.textContent = 'Shared Lab Room (Sec A & B)';
+            roomBSel.value = '';
+            roomBSel.disabled = true;
+            roomBBlank.textContent = 'Shared Lab Pool (Auto-Assigned)';
+        } else {
+            roomALbl.textContent = 'Room — Section A (Classroom)';
+            roomBSel.disabled = false;
+            roomBBlank.textContent = 'Auto-Assign Optimal Room (OR-Tools)';
+        }
     }
     if (hrs) {
         document.getElementById('ti_duration').value = hrs;

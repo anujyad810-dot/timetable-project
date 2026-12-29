@@ -589,6 +589,26 @@ ALLOWED_CONSTRAINT_RULE_TYPES = {
 }
 
 
+_ROOM_ALIASES: Dict[str, str] = {
+    "PL1": "PL1-LAB",
+    "PL2": "PL2-LAB",
+    "PL3": "PL3-LAB",
+    "PL4": "PL4-LAB",
+    "PL5": "PL5-LAB",
+    "CCL": "CC-LAB",
+}
+
+
+def _resolve_room_dict(code_str: str, room_map: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    key = code_str.strip().upper()
+    if key in room_map:
+        return room_map[key]
+    alias_key = _ROOM_ALIASES.get(key)
+    if alias_key and alias_key in room_map:
+        return room_map[alias_key]
+    return None
+
+
 def _style_and_autosize_ws(ws):
     for col_idx in range(1, ws.max_column + 1):
         c = ws.cell(row=1, column=col_idx)
@@ -668,6 +688,11 @@ def build_template_01_allocations(branch: str, semester: int) -> bytes:
         for e in entries:
             eff_t = e.effective_teacher
             is_lab = e.subject.type == "LAB"
+            pref_name = (
+                ""
+                if (int(semester) in (5, 6) and not is_lab)
+                else (e.room.room_name if e.room else (e.subject.preferred_room.room_name if e.subject.preferred_room else ""))
+            )
             ws.append([
                 e.section,
                 e.subject.code,
@@ -677,7 +702,7 @@ def build_template_01_allocations(branch: str, semester: int) -> bytes:
                 int(e.effective_hours),
                 "TRUE" if is_lab else "FALSE",
                 int(e.session_block_hours),
-                e.room.room_name if e.room else (e.subject.preferred_room.room_name if e.subject.preferred_room else ""),
+                pref_name,
                 "TRUE" if e.paired_section_sync else "FALSE",
             ])
     else:
@@ -892,6 +917,7 @@ def build_preview_workspace_from_db(branch: str, semester: int) -> Dict[str, Any
         {
             "row_num": idx,
             "room_code": r.room_name,
+            "branch": r.branch or "ALL",
             "room_type": r.room_type,
             "can_host_theory": bool(r.can_host_theory),
             "can_host_lab": bool(r.can_host_lab),
@@ -1051,6 +1077,8 @@ def validate_four_templates(
     section_size = int(workspace.get("section_size") or 60)
     lab_batch_size = int(workspace.get("lab_batch_size") or 35)
 
+    existing_room_branches = {r.room_name.upper(): (r.branch or "ALL") for r in Room.objects.all()}
+
     # --- 1. Validate 04_rooms.xlsx (first so allocations can cross-check rooms) ---
     if files_dict.get("rooms"):
         fbytes, fname = files_dict["rooms"]
@@ -1065,6 +1093,7 @@ def validate_four_templates(
             for idx, row in enumerate(rows, start=2):
                 code = _clean_str(row.get("room_code"))
                 raw_type = _clean_str(row.get("room_type"))
+                rm_branch = (_clean_str(row.get("branch")) or existing_room_branches.get(code.upper(), "ALL")).upper()
                 row_errs = []
                 if not code:
                     row_errs.append("Missing room_code.")
@@ -1106,6 +1135,7 @@ def validate_four_templates(
                     parsed_rooms.append({
                         "row_num": idx,
                         "room_code": code,
+                        "branch": rm_branch,
                         "room_type": norm_type,
                         "can_host_theory": norm_th,
                         "can_host_lab": norm_lab,
@@ -1270,10 +1300,16 @@ def validate_four_templates(
                     row_errs.append("teacher_id is required for non-NEC allocations.")
 
                 if pref_room:
-                    rm_info = room_map.get(pref_room.upper())
+                    rm_info = _resolve_room_dict(pref_room, room_map)
                     if not rm_info:
                         row_errs.append(f"Unknown room_code '{pref_room}' (not found in 04_rooms or database).")
                     else:
+                        pref_room = rm_info["room_code"]
+                        rm_br = (rm_info.get("branch") or "ALL").upper()
+                        if rm_br not in (branch.upper(), "ALL"):
+                            row_errs.append(
+                                f"Branch room conflict: '{pref_room}' belongs to '{rm_br}', not '{branch}'."
+                            )
                         if not rm_info["active"]:
                             row_errs.append(f"Preferred room '{pref_room}' is inactive (active=FALSE).")
                         if is_lab and not rm_info["can_host_lab"]:
@@ -1449,9 +1485,11 @@ def validate_preview_workspace(branch: str, semester: int, workspace: Dict[str, 
             errors.append(f"[Allocations] Row {idx} ({scode}): Lab requires duration_slots=2 and even weekly_slots.")
 
         if pref:
-            rm = room_map.get(pref.upper())
+            rm = _resolve_room_dict(pref, room_map)
             if not rm:
                 errors.append(f"[Allocations] Row {idx} ({scode}): Unknown preferred_room '{pref}'.")
+            elif (rm.get("branch") or "ALL").upper() not in (branch.upper(), "ALL"):
+                errors.append(f"[Allocations] Row {idx} ({scode}): Room '{pref}' belongs to branch '{rm.get('branch')}', not '{branch}'.")
             elif not rm.get("active", True):
                 errors.append(f"[Allocations] Row {idx} ({scode}): Preferred room '{pref}' is inactive.")
             elif is_lab and not rm.get("can_host_lab"):
@@ -1536,15 +1574,18 @@ def commit_preview_workspace(branch: str, semester: int, workspace: Dict[str, An
         norm_type, can_th, can_lab = _normalize_room_type(
             r["room_type"], bool(r["can_host_theory"]), bool(r["can_host_lab"])
         )
+        rm_defaults = {
+            "room_type": norm_type,
+            "can_host_theory": can_th,
+            "can_host_lab": can_lab,
+            "capacity": int(r["capacity"]),
+            "is_active": bool(r.get("active", True)),
+        }
+        if r.get("branch"):
+            rm_defaults["branch"] = str(r["branch"]).strip().upper()
         rm, _ = Room.objects.update_or_create(
             room_name=r["room_code"],
-            defaults={
-                "room_type": norm_type,
-                "can_host_theory": can_th,
-                "can_host_lab": can_lab,
-                "capacity": int(r["capacity"]),
-                "is_active": bool(r.get("active", True)),
-            },
+            defaults=rm_defaults,
         )
         # Preserve explicit capability flags if BOTH/custom
         if rm.can_host_theory != can_th or rm.can_host_lab != can_lab:
@@ -1553,6 +1594,9 @@ def commit_preview_workspace(branch: str, semester: int, workspace: Dict[str, An
         room_objs[rm.room_name.upper()] = rm
     for rm in Room.objects.all():
         room_objs.setdefault(rm.room_name.upper(), rm)
+    for alias_k, real_k in _ROOM_ALIASES.items():
+        if real_k in room_objs:
+            room_objs.setdefault(alias_k, room_objs[real_k])
 
     # 2. Allocations (replace cleanly for this branch & semester)
     teachers_by_code = {t.teacher_code.strip().upper(): t for t in Teacher.objects.all() if t.teacher_code}

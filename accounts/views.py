@@ -330,7 +330,8 @@ def teacher_input(request):
         subjects = Subject.objects.filter(semester_id=semester).order_by("type", "code")
 
     teachers = Teacher.objects.all().order_by("department", "teacher_code", "name")
-    rooms = Room.objects.all().order_by("room_type", "room_name")
+    rooms = Room.objects.filter(is_active=True, branch__iexact=branch).order_by("room_type", "room_name")
+    is_third_year = semester in (5, 6)
     upload_errors = []
 
     if request.method == "POST":
@@ -429,20 +430,31 @@ def teacher_input(request):
                 )
                 return redirect("teacher_input")
 
-            rm_a = get_object_or_404(Room, pk=room_id) if room_id else None
-            rm_b = (
-                get_object_or_404(Room, pk=room_sec_b_id)
-                if (room_sec_b_id and subj.type != "LAB")
-                else None
-            )
+            if is_third_year:
+                # 3rd-year classes never ask for manual room input; rooms are auto-borrowed from free branch pool
+                rm_a = None
+                rm_b = None
+            else:
+                rm_a = get_object_or_404(Room, pk=room_id) if room_id else None
+                rm_b = (
+                    get_object_or_404(Room, pk=room_sec_b_id)
+                    if (room_sec_b_id and subj.type != "LAB")
+                    else None
+                )
 
-            for sec_lbl, rm in (("Section A", rm_a), ("Section B", rm_b)):
-                if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
-                    messages.error(
-                        request,
-                        f"Room type mismatch for {sec_lbl}: {subj.name} ({subj.type}) cannot be pinned to {rm.room_name} ({rm.room_type}).",
-                    )
-                    return redirect("teacher_input")
+                for sec_lbl, rm in (("Section A", rm_a), ("Section B", rm_b)):
+                    if rm and rm.branch.upper() not in (branch.upper(), "ALL"):
+                        messages.error(
+                            request,
+                            f"Branch mismatch for {sec_lbl}: room '{rm.display_label}' belongs to {rm.branch}, not {branch}.",
+                        )
+                        return redirect("teacher_input")
+                    if rm and subj.type in ("THEORY", "LAB") and rm.room_type != subj.type:
+                        messages.error(
+                            request,
+                            f"Room type mismatch for {sec_lbl}: {subj.name} ({subj.type}) cannot be pinned to {rm.room_name} ({rm.room_type}).",
+                        )
+                        return redirect("teacher_input")
 
             BranchSemesterAssignment.objects.update_or_create(
                 branch=branch,
@@ -562,6 +574,7 @@ def teacher_input(request):
             "semester": semester,
             "branch": branch,
             "program": program,
+            "is_third_year": is_third_year,
             "upload_errors": upload_errors,
             "batch_rotation_report": rot_report,
             "schedule_settings": ScheduleSettings.get_solo(),
@@ -698,7 +711,15 @@ def _parse_preview_post_into_workspace(request, current_ws: dict, branch: str, s
         })
     ws["teacher_availability"] = ta_rows
 
-    # Rooms (04_rooms)
+    # Rooms (04_rooms) — preserve existing workspace/DB branch ownership when omitted
+    existing_ws_branches = {
+        (rm.get("room_code") or "").strip().upper(): (rm.get("branch") or "").strip().upper()
+        for rm in ws.get("rooms", [])
+    }
+    existing_db_branches = {
+        r.room_name.strip().upper(): (r.branch or "ALL").strip().upper()
+        for r in Room.objects.all()
+    }
     room_rows = []
     room_count = int(request.POST.get("room_count") or 0)
     for i in range(room_count):
@@ -707,9 +728,16 @@ def _parse_preview_post_into_workspace(request, current_ws: dict, branch: str, s
         rcode = (request.POST.get(f"room_{i}_room_code") or "").strip()
         if not rcode:
             continue
+        resolved_branch = (
+            request.POST.get(f"room_{i}_branch")
+            or existing_ws_branches.get(rcode.upper())
+            or existing_db_branches.get(rcode.upper())
+            or "ALL"
+        ).strip().upper()
         room_rows.append({
             "row_num": len(room_rows) + 1,
             "room_code": rcode,
+            "branch": resolved_branch,
             "room_type": (request.POST.get(f"room_{i}_room_type") or "THEORY").strip().upper(),
             "can_host_theory": request.POST.get(f"room_{i}_can_host_theory") == "on",
             "can_host_lab": request.POST.get(f"room_{i}_can_host_lab") == "on",
@@ -822,6 +850,7 @@ def teacher_preview(request):
             ws["rooms"].append({
                 "row_num": len(ws["rooms"]) + 1,
                 "room_code": (request.POST.get("new_room_code") or "").strip(),
+                "branch": (request.POST.get("new_room_branch") or branch).strip().upper(),
                 "room_type": rtype,
                 "can_host_theory": rtype in ("THEORY", "CLASSROOM", "LECTURE", "BOTH"),
                 "can_host_lab": rtype in ("LAB", "BOTH"),
@@ -866,7 +895,13 @@ def teacher_preview(request):
             "program": program,
             "branch": branch,
             "semester": semester,
+            "is_third_year": semester in (5, 6),
             "ws": ws,
+            "branch_rooms": [
+                r for r in ws["rooms"]
+                if (r.get("branch") or "ALL").upper() == branch.upper()
+            ],
+            "branches": Branch.objects.all(),
             "teachers": teachers,
             "subjects": subjects,
             "policy_versions": policy_versions,
@@ -1217,6 +1252,7 @@ def admin_panel(request):
             "teachers": teachers,
             "rooms": rooms,
             "branches": branches,
+            "programs": Program.objects.all(),
             "subjects": subjects_qs.order_by("branch__name", "semester_id", "type", "code"),
             "assignments": assignments_qs.order_by(
                 "branch", "semester", "subject__type", "subject__code"
@@ -1312,6 +1348,7 @@ def admin_room_save(request):
     if request.method == "POST":
         pk = request.POST.get("room_id")
         room_name = (request.POST.get("room_name") or "").strip()
+        room_branch = (request.POST.get("branch") or "ALL").strip().upper()
         room_type = request.POST.get("room_type") or "THEORY"
         capacity = max(1, int(request.POST.get("capacity") or 60))
 
@@ -1322,15 +1359,16 @@ def admin_room_save(request):
                 if pk:
                     r = get_object_or_404(Room, pk=pk)
                     r.room_name = room_name
+                    r.branch = room_branch
                     r.room_type = room_type
                     r.capacity = capacity
                     r.save()
-                    messages.success(request, f"Updated room '{room_name}'.")
+                    messages.success(request, f"Updated room '{room_name}' ({room_branch}).")
                 else:
                     Room.objects.create(
-                        room_name=room_name, room_type=room_type, capacity=capacity
+                        room_name=room_name, branch=room_branch, room_type=room_type, capacity=capacity
                     )
-                    messages.success(request, f"Added room '{room_name}'.")
+                    messages.success(request, f"Added room '{room_name}' ({room_branch}).")
             except IntegrityError:
                 messages.error(request, f"Room '{room_name}' already exists.")
     return redirect("/admin-panel/?tab=rooms")
@@ -1343,6 +1381,43 @@ def admin_room_delete(request, pk):
         rname = r.room_name
         r.delete()
         messages.success(request, f"Deleted room '{rname}'.")
+    return redirect("/admin-panel/?tab=rooms")
+
+
+@teacher_required
+def admin_branch_save(request):
+    if request.method == "POST":
+        name = (request.POST.get("branch_name") or "").strip().upper()
+        full_name = (request.POST.get("full_name") or "").strip()
+        program_id = request.POST.get("program_id")
+        if not name:
+            messages.error(request, "Branch code is required (e.g. CSE, CSD, IT).")
+        else:
+            prog = (
+                Program.objects.filter(pk=program_id).first()
+                if program_id
+                else Program.objects.first()
+            )
+            if not prog:
+                prog, _ = Program.objects.get_or_create(name="B.Tech")
+            try:
+                Branch.objects.update_or_create(
+                    name=name,
+                    defaults={"full_name": full_name or name, "program": prog},
+                )
+                messages.success(request, f"Saved branch '{name}'.")
+            except IntegrityError:
+                messages.error(request, f"Branch '{name}' already exists.")
+    return redirect("/admin-panel/?tab=rooms")
+
+
+@teacher_required
+def admin_branch_delete(request, pk):
+    if request.method == "POST":
+        b = get_object_or_404(Branch, pk=pk)
+        bname = b.name
+        b.delete()
+        messages.success(request, f"Deleted branch '{bname}'.")
     return redirect("/admin-panel/?tab=rooms")
 
 

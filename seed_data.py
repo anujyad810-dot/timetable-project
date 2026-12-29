@@ -34,23 +34,26 @@ from accounts.schedule_config import DEFAULT_NEC_TIME_SLOT, default_nec_day_by_y
 from accounts.sync import sync_branch_semester_to_sections
 
 ROOMS_DATA = [
-    # Lecture Classrooms (8)
-    ("LT2", "THEORY", 70),
-    ("004", "THEORY", 70),
-    ("113A", "THEORY", 70),
-    ("113B", "THEORY", 70),
-    ("105", "THEORY", 70),
-    ("SH7", "THEORY", 70),
-    ("SH8", "THEORY", 70),
-    ("103A", "THEORY", 70),
-    # Laboratories (7)
-    ("PL1-LAB", "LAB", 35),
-    ("PL2-LAB", "LAB", 35),
-    ("PL3-LAB", "LAB", 35),
-    ("PL4-LAB", "LAB", 35),
-    ("PL5-LAB", "LAB", 35),
-    ("DCD-LAB", "LAB", 35),
-    ("CC-LAB", "LAB", 35),
+    # CSE Lecture Classrooms (5): 113A, 113B, SH1, 105, 119
+    ("113A", "THEORY", 70, "CSE"),
+    ("113B", "THEORY", 70, "CSE"),
+    ("SH1", "THEORY", 70, "CSE"),
+    ("105", "THEORY", 70, "CSE"),
+    ("119", "THEORY", 70, "CSE"),
+    # CSD Lecture Classrooms (3): SH8, 004, LT2
+    ("SH8", "THEORY", 70, "CSD"),
+    ("004", "THEORY", 70, "CSD"),
+    ("LT2", "THEORY", 140, "CSD"),
+    # CSE Laboratories (3): PL3, PL4, CCL
+    ("PL3-LAB", "LAB", 35, "CSE"),
+    ("PL4-LAB", "LAB", 35, "CSE"),
+    ("CC-LAB", "LAB", 40, "CSE"),
+    # CSD Laboratories (3): PL1, PL2, PL5
+    ("PL1-LAB", "LAB", 35, "CSD"),
+    ("PL2-LAB", "LAB", 40, "CSD"),
+    ("PL5-LAB", "LAB", 35, "CSD"),
+    # Dedicated Digital Circuit / Foundation Lab (shared only when explicitly preferred)
+    ("DCD-LAB", "LAB", 35, "ALL"),
 ]
 
 FACULTY_DATA = [
@@ -392,10 +395,10 @@ def seed_all(reset: bool = False, include_mappings: bool = False):
     branch_map = {"CSE": cse_branch, "CSD": csd_branch}
 
     room_map = {}
-    for room_name, room_type, capacity in ROOMS_DATA:
+    for room_name, room_type, capacity, room_branch in ROOMS_DATA:
         rm, _ = Room.objects.update_or_create(
             room_name=room_name,
-            defaults={"room_type": room_type, "capacity": capacity},
+            defaults={"room_type": room_type, "capacity": capacity, "branch": room_branch},
         )
         room_map[room_name] = rm
 

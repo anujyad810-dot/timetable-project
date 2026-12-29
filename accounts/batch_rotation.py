@@ -344,10 +344,10 @@ def apply_and_solve_batch_rotation(
             lab_assignments.append(bsa)
 
     active_lab_rooms = list(
-        Room.objects.filter(is_active=True, can_host_lab=True).order_by("room_type", "room_name")
+        Room.objects.filter(is_active=True, can_host_lab=True, branch__iexact=branch).order_by("room_type", "room_name")
     )
     active_overflow_rooms = list(
-        Room.objects.filter(is_active=True, can_host_theory=True).order_by("room_name")
+        Room.objects.filter(is_active=True, can_host_theory=True, branch__iexact=branch).order_by("room_name")
     )
     dept_teachers = list(Teacher.objects.filter(department__iexact=branch).order_by("teacher_code", "id"))
     all_teachers = list(Teacher.objects.order_by("teacher_code", "id"))
@@ -522,9 +522,9 @@ def apply_and_solve_batch_rotation(
             if theory_entries:
                 # Solve non-lab Theory/NEC while treating created_batch_slots as locked in Stage 1 & 2!
                 from .solver import _assign_rooms_stage2, compile_rules_for_entries, ensure_default_policy_version
-                all_rooms = list(Room.objects.filter(is_active=True))
-                theory_rooms = [r for r in all_rooms if r.can_host_theory and r.capacity >= settings_obj.section_size]
-                lab_rooms = [r for r in all_rooms if r.can_host_lab and r.capacity >= settings_obj.lab_batch_size]
+                all_rooms = list(Room.objects.filter(is_active=True, branch__in=[branch, "ALL"]))
+                theory_rooms = [r for r in all_rooms if r.can_host_theory and r.capacity >= settings_obj.section_size and r.branch.upper() == branch.upper()]
+                lab_rooms = [r for r in all_rooms if r.can_host_lab and r.capacity >= settings_obj.lab_batch_size and r.branch.upper() == branch.upper()]
 
                 # Add created_batch_slots to locked sets
                 for bsl in created_batch_slots:
