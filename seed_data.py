@@ -399,10 +399,11 @@ def seed_all(reset: bool = False, include_mappings: bool = False):
         )
         room_map[room_name] = rm
 
-    for name, designation, dept, phone in FACULTY_DATA:
+    for idx, (name, designation, dept, phone) in enumerate(FACULTY_DATA, start=1):
         Teacher.objects.update_or_create(
             name=name,
             defaults={
+                "teacher_code": f"T{idx:02d}",
                 "designation": designation,
                 "department": dept,
                 "phone": phone,

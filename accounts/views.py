@@ -15,9 +15,17 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
 from .importer import (
     build_error_report_xlsx,
+    build_preview_workspace_from_db,
     build_sample_template_xlsx,
+    build_template_01_allocations,
+    build_template_02_constraints,
+    build_template_03_teachers_availability,
+    build_template_04_rooms,
     commit_import_payload,
+    commit_preview_workspace,
     dry_run_import,
+    validate_four_templates,
+    validate_preview_workspace,
 )
 from .models import (
     Branch,
@@ -189,18 +197,102 @@ def program_select(request):
     )
 
 
-# --- Teacher Input Section (Single Input Per Branch & Semester) ---
+def _build_timetable_grid(branch: str, semester: int, section: str):
+    days = get_active_days()
+    time_slots = list(DISPLAY_SLOTS)
+    timetable = {day: {slot: None for slot in time_slots} for day in days}
+    for d in days:
+        timetable[d][LUNCH_SLOT] = {"type": "LUNCH", "text": "LUNCH"}
+
+    drafts = (
+        ScheduleSlot.objects.filter(
+            requirement__semester=int(semester),
+            requirement__section=section,
+            requirement__branch=branch,
+            is_published=True,
+        )
+        .select_related(
+            "requirement",
+            "requirement__subject",
+            "requirement__teacher",
+            "requirement__lab_instructor",
+            "requirement__room",
+            "assigned_room",
+        )
+        .order_by("requirement__batch")
+    )
+
+    grouped = defaultdict(list)
+    for draft in drafts:
+        if draft.day in timetable and draft.time_slot in timetable[draft.day]:
+            grouped[(draft.day, draft.time_slot)].append(draft)
+
+    for (day, slot), items in grouped.items():
+        lines = []
+        has_lab = False
+        has_proj = False
+        has_nec = False
+        for item in items:
+            req = item.requirement
+            rm = item.room_obj
+            room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
+            batch_tag = f" [Batch {req.batch}]" if req.batch != "ALL" else ""
+            short_lbl = req.subject.short_code or req.subject.code
+            teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
+            lines.append(
+                f"{req.subject.name} ({short_lbl}){batch_tag}\n{teacher_line}\n({room_name})"
+            )
+            if req.is_nec_entry:
+                has_nec = True
+            elif req.subject.type == "LAB":
+                has_lab = True
+            elif req.subject.type == "PROJECT_WORKSHOP":
+                has_proj = True
+
+        card_type = (
+            "NEC"
+            if has_nec
+            else ("LAB" if has_lab else ("PROJECT" if has_proj else "THEORY"))
+        )
+        timetable[day][slot] = {
+            "type": card_type,
+            "text": "\n---\n".join(lines),
+        }
+
+    return {
+        "timetable": timetable,
+        "days": days,
+        "time_slots": time_slots,
+        "has_slots": drafts.exists(),
+    }
+
+
+def _collect_uploaded_four_files(request):
+    file_map = {
+        "allocations": request.FILES.get("allocations_file"),
+        "constraints": request.FILES.get("constraints_file"),
+        "teachers": request.FILES.get("teachers_file"),
+        "rooms": request.FILES.get("rooms_file"),
+    }
+    parsed = {}
+    for k, f in file_map.items():
+        parsed[k] = (f.read(), f.name) if f else None
+    return parsed
+
+
+# --- Teacher Input Section (4-Template Excel Workflow + Single Input) ---
 
 @teacher_required
 def teacher_input(request):
     backfill_legacy_assignments()
     semester = request.session.get("semester")
     branch = request.session.get("branch")
+    program = request.session.get("program") or "B.Tech"
     if not request.session.get("section"):
         request.session["section"] = "A"
 
     if not all([semester, branch]):
-        messages.error(request, "Please select Department and Semester first.")
+        messages.error(request, "Please select Program, Department, and Semester first.")
         return redirect("program_select")
 
     semester = int(semester)
@@ -210,13 +302,77 @@ def teacher_input(request):
     if not subjects.exists():
         subjects = Subject.objects.filter(semester_id=semester).order_by("type", "code")
 
-    teachers = Teacher.objects.all().order_by("department", "name")
+    teachers = Teacher.objects.all().order_by("department", "teacher_code", "name")
     rooms = Room.objects.all().order_by("room_type", "room_name")
+    upload_errors = []
 
     if request.method == "POST":
         action = request.POST.get("action")
 
-        if action == "add":
+        if action == "preview_upload":
+            files_dict = _collect_uploaded_four_files(request)
+            try:
+                res = validate_four_templates(branch, semester, files_dict)
+                if not res["is_valid"]:
+                    upload_errors = res["errors"]
+                    messages.error(
+                        request,
+                        f"Validation found {len(upload_errors)} error(s). Nothing was saved to the database.",
+                    )
+                else:
+                    request.session["teacher_workspace"] = res["workspace"]
+                    messages.success(
+                        request,
+                        "Uploaded sheets validated cleanly! Review or edit any item inline below before submitting.",
+                    )
+                    return redirect("teacher_preview")
+            except Exception as exc:
+                messages.error(request, f"Failed to parse uploaded Excel/CSV file: {exc}")
+
+        elif action == "submit_four_sheets":
+            files_dict = _collect_uploaded_four_files(request)
+            missing_labels = [
+                label
+                for key, label in (
+                    ("allocations", "01_allocations.xlsx"),
+                    ("constraints", "02_constraints.xlsx"),
+                    ("teachers", "03_teachers_availability.xlsx"),
+                    ("rooms", "04_rooms.xlsx"),
+                )
+                if not files_dict.get(key)
+            ]
+            if missing_labels:
+                messages.error(
+                    request,
+                    f"Please upload all 4 sheets together before submitting: missing {', '.join(missing_labels)}.",
+                )
+            else:
+                try:
+                    res = validate_four_templates(branch, semester, files_dict)
+                    if not res["is_valid"]:
+                        upload_errors = res["errors"]
+                        messages.error(
+                            request,
+                            f"Validation failed with {len(upload_errors)} error(s). No partial data was saved.",
+                        )
+                    else:
+                        counts = commit_preview_workspace(branch, semester, res["workspace"])
+                        request.session["teacher_workspace"] = res["workspace"]
+                        solve_res = solve_global_timetable(branch=branch, semester=semester, section="A")
+                        if solve_res.success:
+                            messages.success(
+                                request,
+                                f"All 4 sheets saved (Allocations: {counts['allocations']}, Constraints: {counts['rules']}, "
+                                f"Availability: {counts['teacher_availability']}, Rooms: {counts['rooms']}) — {solve_res.message}",
+                            )
+                            return redirect("teacher_input")
+                        messages.error(request, solve_res.message)
+                        for diag in solve_res.diagnostics:
+                            messages.error(request, diag)
+                except Exception as exc:
+                    messages.error(request, f"Submit failed: {exc}")
+
+        elif action == "add":
             subject_id = request.POST.get("subject")
             teacher_id = request.POST.get("teacher_id") or None
             lab_instructor_id = request.POST.get("lab_instructor_id") or None
@@ -322,9 +478,12 @@ def teacher_input(request):
 
     entries = (
         BranchSemesterAssignment.objects.filter(semester=semester, branch=branch)
-        .select_related("subject", "teacher", "lab_instructor", "room", "room_sec_b")
+        .select_related("subject", "teacher", "teacher_sec_b", "lab_instructor", "room", "room_sec_b")
         .order_by("subject__type", "subject__code")
     )
+
+    tt_a = _build_timetable_grid(branch, semester, "A")
+    tt_b = _build_timetable_grid(branch, semester, "B")
 
     return render(
         request,
@@ -336,6 +495,317 @@ def teacher_input(request):
             "entries": entries,
             "semester": semester,
             "branch": branch,
+            "program": program,
+            "upload_errors": upload_errors,
+            "schedule_settings": ScheduleSettings.get_solo(),
+            "tt_a": tt_a,
+            "tt_b": tt_b,
+            "days": tt_a["days"],
+            "time_slots": tt_a["time_slots"],
+            "has_any_timetable": tt_a["has_slots"] or tt_b["has_slots"],
+        },
+    )
+
+
+@teacher_required
+def download_teacher_template(request, template_key):
+    branch = request.session.get("branch")
+    semester = request.session.get("semester")
+    if not all([branch, semester]):
+        messages.error(request, "Please select Program, Branch, and Semester first.")
+        return redirect("program_select")
+    sem = int(semester)
+
+    if template_key == "01_allocations":
+        data = build_template_01_allocations(branch, sem)
+        fname = f"01_allocations_{branch}_Sem{sem}.xlsx"
+    elif template_key == "02_constraints":
+        data = build_template_02_constraints(branch, sem)
+        fname = f"02_constraints_{branch}_Sem{sem}.xlsx"
+    elif template_key == "03_teachers_availability":
+        data = build_template_03_teachers_availability(branch, sem)
+        fname = f"03_teachers_availability_{branch}_Sem{sem}.xlsx"
+    elif template_key == "04_rooms":
+        data = build_template_04_rooms()
+        fname = "04_rooms.xlsx"
+    else:
+        messages.error(request, f"Unknown template '{template_key}'.")
+        return redirect("teacher_input")
+
+    resp = HttpResponse(
+        data,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    resp["Content-Disposition"] = f'attachment; filename="{fname}"'
+    return resp
+
+
+def _parse_preview_post_into_workspace(request, current_ws: dict, branch: str, semester: int) -> dict:
+    """Reads all inline-edited rows from teacher_preview POST into a clean workspace dict."""
+    ws = dict(current_ws)
+    ws["branch"] = branch
+    ws["semester"] = int(semester)
+    ws["policy_version"] = (request.POST.get("policy_version") or current_ws.get("policy_version") or "2026-ODD").strip()
+    ws["section_size"] = max(1, int(request.POST.get("section_size") or current_ws.get("section_size") or 60))
+    ws["lab_batch_size"] = max(1, int(request.POST.get("lab_batch_size") or current_ws.get("lab_batch_size") or 35))
+    ws["max_labs_per_day"] = max(1, int(request.POST.get("max_labs_per_day") or current_ws.get("max_labs_per_day") or 1))
+    ws["include_saturday"] = request.POST.get("include_saturday") == "on"
+
+    teachers_by_code = {t.teacher_code.strip().upper(): t for t in Teacher.objects.all() if t.teacher_code}
+
+    # Allocations
+    allocs = []
+    alloc_count = int(request.POST.get("alloc_count") or 0)
+    for i in range(alloc_count):
+        if request.POST.get(f"alloc_{i}_delete") == "on":
+            continue
+        scode = (request.POST.get(f"alloc_{i}_subject_code") or "").strip()
+        if not scode:
+            continue
+        tid = (request.POST.get(f"alloc_{i}_teacher_id") or "").strip()
+        t_obj = teachers_by_code.get(tid.upper())
+        is_lab = request.POST.get(f"alloc_{i}_is_lab") == "TRUE"
+        w_slots = int(request.POST.get(f"alloc_{i}_weekly_slots") or 1)
+        d_slots = int(request.POST.get(f"alloc_{i}_duration_slots") or (2 if is_lab else 1))
+        allocs.append({
+            "row_num": len(allocs) + 1,
+            "section": (request.POST.get(f"alloc_{i}_section") or "A").strip().upper(),
+            "subject_code": scode,
+            "subject_name": (request.POST.get(f"alloc_{i}_subject_name") or scode).strip(),
+            "subject_type": "LAB" if is_lab else (request.POST.get(f"alloc_{i}_subject_type") or "THEORY"),
+            "is_nec": request.POST.get(f"alloc_{i}_is_nec") == "TRUE",
+            "teacher_id": tid,
+            "teacher_name": t_obj.name if t_obj else (request.POST.get(f"alloc_{i}_teacher_name") or ""),
+            "weekly_slots": w_slots,
+            "is_lab": is_lab,
+            "duration_slots": d_slots,
+            "preferred_room": (request.POST.get(f"alloc_{i}_preferred_room") or "").strip(),
+            "paired_section_sync": request.POST.get(f"alloc_{i}_paired_section_sync") == "TRUE",
+        })
+    ws["allocations"] = allocs
+
+    # Constraints (02_constraints + scoped policy rules)
+    consts = []
+    const_count = int(request.POST.get("const_count") or 0)
+    for i in range(const_count):
+        if request.POST.get(f"const_{i}_delete") == "on":
+            continue
+        rid = (request.POST.get(f"const_{i}_rule_id") or f"R{i+1}").strip()
+        rtype = (request.POST.get(f"const_{i}_rule_type") or "AUTO").strip().upper()
+        scode = (request.POST.get(f"const_{i}_subject_code") or "ALL").strip()
+        consts.append({
+            "row_num": len(consts) + 1,
+            "rule_id": rid,
+            "branch": "ALL" if scode.upper() == "ALL" else branch,
+            "semester": None if scode.upper() == "ALL" else int(semester),
+            "section": (request.POST.get(f"const_{i}_section") or "ALL").strip().upper(),
+            "subject_code": scode,
+            "rule_type": rtype,
+            "allowed_days": (request.POST.get(f"const_{i}_allowed_days") or "").strip(),
+            "time_range": (request.POST.get(f"const_{i}_time_range") or "").strip(),
+            "strength": (request.POST.get(f"const_{i}_strength") or "HARD").strip().upper(),
+            "notes": (request.POST.get(f"const_{i}_notes") or "").strip(),
+            "is_active": request.POST.get(f"const_{i}_is_active") == "on",
+        })
+    ws["constraints"] = consts
+
+    # Teacher Availability (03_teachers_availability)
+    ta_rows = []
+    ta_count = int(request.POST.get("ta_count") or 0)
+    for i in range(ta_count):
+        if request.POST.get(f"ta_{i}_delete") == "on":
+            continue
+        tid = (request.POST.get(f"ta_{i}_teacher_id") or "").strip()
+        if not tid:
+            continue
+        t_obj = teachers_by_code.get(tid.upper())
+        ta_rows.append({
+            "row_num": len(ta_rows) + 1,
+            "teacher_id": tid,
+            "teacher_name": t_obj.name if t_obj else (request.POST.get(f"ta_{i}_teacher_name") or ""),
+            "day": (request.POST.get(f"ta_{i}_day") or "").strip(),
+            "blocked_time_range": (request.POST.get(f"ta_{i}_blocked_time_range") or "").strip(),
+            "strength": (request.POST.get(f"ta_{i}_strength") or "HARD").strip().upper(),
+            "reason": (request.POST.get(f"ta_{i}_reason") or "").strip(),
+            "is_active": request.POST.get(f"ta_{i}_is_active") == "on",
+        })
+    ws["teacher_availability"] = ta_rows
+
+    # Rooms (04_rooms)
+    room_rows = []
+    room_count = int(request.POST.get("room_count") or 0)
+    for i in range(room_count):
+        if request.POST.get(f"room_{i}_delete") == "on":
+            continue
+        rcode = (request.POST.get(f"room_{i}_room_code") or "").strip()
+        if not rcode:
+            continue
+        room_rows.append({
+            "row_num": len(room_rows) + 1,
+            "room_code": rcode,
+            "room_type": (request.POST.get(f"room_{i}_room_type") or "THEORY").strip().upper(),
+            "can_host_theory": request.POST.get(f"room_{i}_can_host_theory") == "on",
+            "can_host_lab": request.POST.get(f"room_{i}_can_host_lab") == "on",
+            "capacity": int(request.POST.get(f"room_{i}_capacity") or 60),
+            "active": request.POST.get(f"room_{i}_active") == "on",
+        })
+    ws["rooms"] = room_rows
+
+    # Admin Panel Global / Other-Scope Policy Rules (inline editable too)
+    other_rules = []
+    other_count = int(request.POST.get("other_count") or 0)
+    if "other_count" in request.POST:
+        for i in range(other_count):
+            if request.POST.get(f"other_{i}_delete") == "on":
+                continue
+            other_rules.append({
+                "id": int(request.POST.get(f"other_{i}_id") or 0) or None,
+                "rule_id": (request.POST.get(f"other_{i}_rule_id") or "").strip(),
+                "branch": (request.POST.get(f"other_{i}_branch") or "ALL").strip().upper(),
+                "semester": int(request.POST.get(f"other_{i}_semester")) if (request.POST.get(f"other_{i}_semester") or "").strip().isdigit() else None,
+                "section": (request.POST.get(f"other_{i}_section") or "ALL").strip().upper(),
+                "subject_code": (request.POST.get(f"other_{i}_subject_code") or "ALL").strip(),
+                "rule_type": (request.POST.get(f"other_{i}_rule_type") or "PIN_DAYS").strip().upper(),
+                "allowed_days": (request.POST.get(f"other_{i}_allowed_days") or "").strip(),
+                "time_range": (request.POST.get(f"other_{i}_time_range") or "").strip(),
+                "strength": (request.POST.get(f"other_{i}_strength") or "HARD").strip().upper(),
+                "notes": (request.POST.get(f"other_{i}_notes") or "").strip(),
+                "is_active": request.POST.get(f"other_{i}_is_active") == "on",
+            })
+        ws["other_policy_rules"] = other_rules
+
+    return ws
+
+
+@teacher_required
+def teacher_preview(request):
+    semester = request.session.get("semester")
+    branch = request.session.get("branch")
+    program = request.session.get("program") or "B.Tech"
+    if not all([semester, branch]):
+        messages.error(request, "Please select Program, Branch, and Semester first.")
+        return redirect("program_select")
+    semester = int(semester)
+
+    ws = request.session.get("teacher_workspace")
+    if not ws or ws.get("branch") != branch or int(ws.get("semester", 0)) != semester:
+        ws = build_preview_workspace_from_db(branch, semester)
+        request.session["teacher_workspace"] = ws
+
+    validation_errors = []
+
+    if request.method == "POST":
+        action = request.POST.get("action") or "save_preview"
+        if action == "reload_db":
+            ws = build_preview_workspace_from_db(branch, semester)
+            request.session["teacher_workspace"] = ws
+            messages.success(request, "Reloaded preview workspace from database.")
+            return redirect("teacher_preview")
+
+        ws = _parse_preview_post_into_workspace(request, ws, branch, semester)
+
+        # Inline row additions
+        if action == "add_alloc":
+            scode = (request.POST.get("new_alloc_subject_code") or "").strip()
+            subj = Subject.objects.filter(branch__name=branch, semester_id=semester, code__iexact=scode).first() or Subject.objects.filter(semester_id=semester, code__iexact=scode).first()
+            is_lab = bool(subj and subj.type == "LAB")
+            ws["allocations"].append({
+                "row_num": len(ws["allocations"]) + 1,
+                "section": (request.POST.get("new_alloc_section") or "A").strip().upper(),
+                "subject_code": scode,
+                "subject_name": subj.name if subj else scode,
+                "subject_type": subj.type if subj else "THEORY",
+                "is_nec": bool(subj and subj.is_nec),
+                "teacher_id": (request.POST.get("new_alloc_teacher_id") or "").strip(),
+                "teacher_name": "",
+                "weekly_slots": int(request.POST.get("new_alloc_weekly_slots") or (subj.weekly_lectures if subj else 3)),
+                "is_lab": is_lab,
+                "duration_slots": 2 if is_lab else 1,
+                "preferred_room": (request.POST.get("new_alloc_preferred_room") or "").strip(),
+                "paired_section_sync": is_lab,
+            })
+        elif action == "add_const":
+            ws["constraints"].append({
+                "row_num": len(ws["constraints"]) + 1,
+                "rule_id": (request.POST.get("new_const_rule_id") or f"R{len(ws['constraints'])+1}").strip(),
+                "branch": branch,
+                "semester": semester,
+                "section": (request.POST.get("new_const_section") or "ALL").strip().upper(),
+                "subject_code": (request.POST.get("new_const_subject_code") or "ALL").strip(),
+                "rule_type": (request.POST.get("new_const_rule_type") or "PIN_DAYS").strip().upper(),
+                "allowed_days": (request.POST.get("new_const_allowed_days") or "").strip(),
+                "time_range": (request.POST.get("new_const_time_range") or "").strip(),
+                "strength": (request.POST.get("new_const_strength") or "HARD").strip().upper(),
+                "notes": (request.POST.get("new_const_notes") or "").strip(),
+                "is_active": True,
+            })
+        elif action == "add_ta":
+            ws["teacher_availability"].append({
+                "row_num": len(ws["teacher_availability"]) + 1,
+                "teacher_id": (request.POST.get("new_ta_teacher_id") or "").strip(),
+                "teacher_name": "",
+                "day": (request.POST.get("new_ta_day") or "").strip(),
+                "blocked_time_range": (request.POST.get("new_ta_time_range") or "").strip(),
+                "strength": (request.POST.get("new_ta_strength") or "HARD").strip().upper(),
+                "reason": (request.POST.get("new_ta_reason") or "").strip(),
+                "is_active": True,
+            })
+        elif action == "add_room":
+            rtype = (request.POST.get("new_room_type") or "THEORY").strip().upper()
+            ws["rooms"].append({
+                "row_num": len(ws["rooms"]) + 1,
+                "room_code": (request.POST.get("new_room_code") or "").strip(),
+                "room_type": rtype,
+                "can_host_theory": rtype in ("THEORY", "CLASSROOM", "LECTURE", "BOTH"),
+                "can_host_lab": rtype in ("LAB", "BOTH"),
+                "capacity": int(request.POST.get("new_room_capacity") or 60),
+                "active": True,
+            })
+
+        request.session["teacher_workspace"] = ws
+        validation_errors = validate_preview_workspace(branch, semester, ws)
+        if validation_errors:
+            messages.error(
+                request,
+                f"Validation found {len(validation_errors)} error(s). Please fix the highlighted items; nothing was saved.",
+            )
+        else:
+            counts = commit_preview_workspace(branch, semester, ws)
+            ws = build_preview_workspace_from_db(branch, semester)
+            request.session["teacher_workspace"] = ws
+            if action == "submit_generate":
+                solve_res = solve_global_timetable(branch=branch, semester=semester, section="A")
+                if solve_res.success:
+                    messages.success(request, solve_res.message)
+                    return redirect("timetable_view")
+                messages.error(request, solve_res.message)
+                for diag in solve_res.diagnostics:
+                    messages.error(request, diag)
+            else:
+                messages.success(
+                    request,
+                    f"Saved & validated inline changes (Allocations: {counts['allocations']}, Rules: {counts['rules']}, "
+                    f"Availability: {counts['teacher_availability']}, Rooms: {counts['rooms']}).",
+                )
+
+    teachers = Teacher.objects.all().order_by("teacher_code", "name")
+    subjects = Subject.objects.filter(branch__name=branch, semester_id=semester).order_by("type", "code")
+    policy_versions = PolicyVersion.objects.all()
+
+    return render(
+        request,
+        "accounts/teacher_preview.html",
+        {
+            "program": program,
+            "branch": branch,
+            "semester": semester,
+            "ws": ws,
+            "teachers": teachers,
+            "subjects": subjects,
+            "policy_versions": policy_versions,
+            "validation_errors": validation_errors,
+            "rule_types": ["AUTO", "PIN_DAYS", "PIN_TIME", "PIN_DAY_AND_TIME", "BLOCK_SLOTS"],
+            "room_types": ["THEORY", "CLASSROOM", "LECTURE", "LAB", "BOTH"],
         },
     )
 
@@ -394,81 +864,21 @@ def timetable_view(request):
         return redirect("program_select")
 
     sem = int(sem)
-    days = get_active_days()
-    time_slots = list(DISPLAY_SLOTS)
-
-    timetable = {day: {slot: None for slot in time_slots} for day in days}
-    for d in days:
-        timetable[d][LUNCH_SLOT] = {"type": "LUNCH", "text": "LUNCH"}
-
-    drafts = (
-        ScheduleSlot.objects.filter(
-            requirement__semester=sem,
-            requirement__section=sec,
-            requirement__branch=br,
-            is_published=True,
-        )
-        .select_related(
-            "requirement",
-            "requirement__subject",
-            "requirement__teacher",
-            "requirement__lab_instructor",
-            "requirement__room",
-            "assigned_room",
-        )
-        .order_by("requirement__batch")
-    )
-
-    grouped = defaultdict(list)
-    for draft in drafts:
-        if draft.day in timetable and draft.time_slot in timetable[draft.day]:
-            grouped[(draft.day, draft.time_slot)].append(draft)
-
-    for (day, slot), items in grouped.items():
-        lines = []
-        has_lab = False
-        has_proj = False
-        has_nec = False
-        for item in items:
-            req = item.requirement
-            rm = item.room_obj
-            room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
-            batch_tag = f" [Batch {req.batch}]" if req.batch != "ALL" else ""
-            short_lbl = req.subject.short_code or req.subject.code
-            teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
-            lines.append(
-                f"{req.subject.name} ({short_lbl}){batch_tag}\n{teacher_line}\n({room_name})"
-            )
-            if req.is_nec_entry:
-                has_nec = True
-            elif req.subject.type == "LAB":
-                has_lab = True
-            elif req.subject.type == "PROJECT_WORKSHOP":
-                has_proj = True
-
-        card_type = (
-            "NEC"
-            if has_nec
-            else ("LAB" if has_lab else ("PROJECT" if has_proj else "THEORY"))
-        )
-        timetable[day][slot] = {
-            "type": card_type,
-            "text": "\n---\n".join(lines),
-        }
+    grid = _build_timetable_grid(br, sem, sec)
 
     can_manage = is_teacher_user(request.user) and request.session.get("role") == "teacher"
     return render(
         request,
         "accounts/timetable_view.html",
         {
-            "timetable": timetable,
-            "days": days,
-            "time_slots": time_slots,
+            "timetable": grid["timetable"],
+            "days": grid["days"],
+            "time_slots": grid["time_slots"],
             "branch": br,
             "semester": sem,
             "section": sec,
             "can_manage": can_manage,
-            "has_slots": drafts.exists(),
+            "has_slots": grid["has_slots"],
         },
     )
 
@@ -632,6 +1042,12 @@ def admin_panel(request):
             settings_obj.include_saturday = include_sat
             settings_obj.max_labs_per_day = max(
                 1, int(request.POST.get("max_labs_per_day") or 1)
+            )
+            settings_obj.section_size = max(
+                1, int(request.POST.get("section_size") or settings_obj.section_size or 60)
+            )
+            settings_obj.lab_batch_size = max(
+                1, int(request.POST.get("lab_batch_size") or settings_obj.lab_batch_size or 35)
             )
             settings_obj.nec_day_by_year = {str(k): v for k, v in nec_map.items()}
             settings_obj.nec_time_slot = nec_slot

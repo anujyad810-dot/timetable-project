@@ -724,3 +724,306 @@ class TimetableSystemTestCase(TestCase):
         )
         self.assertTrue(dsa_a_days.issubset({"Monday", "Thursday", "Friday"}))
 
+    def test_four_template_downloads_prefill_and_dropdowns(self):
+        seed_all(reset=True, include_mappings=True)
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        client.get(reverse("select_role", args=["teacher"]))
+        client.post(
+            reverse("program_select"),
+            {"program": "B.Tech", "branch": "CSE", "semester": "3"},
+        )
+
+        # 01_allocations
+        r1 = client.get(reverse("download_teacher_template", args=["01_allocations"]))
+        self.assertEqual(r1.status_code, 200)
+        wb1 = openpyxl.load_workbook(io.BytesIO(r1.content))
+        ws1 = wb1.active
+        self.assertEqual(
+            [c.value for c in ws1[1]],
+            [
+                "section", "subject_code", "subject_name", "teacher_id", "teacher_name",
+                "weekly_slots", "is_lab", "duration_slots", "preferred_room", "paired_section_sync",
+            ],
+        )
+        self.assertGreater(ws1.max_row, 5)
+        self.assertGreaterEqual(len(ws1.data_validations.dataValidation), 3)
+
+        # 02_constraints
+        r2 = client.get(reverse("download_teacher_template", args=["02_constraints"]))
+        self.assertEqual(r2.status_code, 200)
+        wb2 = openpyxl.load_workbook(io.BytesIO(r2.content))
+        ws2 = wb2.active
+        self.assertEqual(
+            [c.value for c in ws2[1]],
+            ["rule_id", "section", "subject_code", "rule_type", "allowed_days", "time_range", "strength", "notes"],
+        )
+        dvs2 = [dv.formula1 for dv in ws2.data_validations.dataValidation]
+        self.assertTrue(any("PIN_DAY_AND_TIME" in f for f in dvs2))
+
+        # 03_teachers_availability
+        r3 = client.get(reverse("download_teacher_template", args=["03_teachers_availability"]))
+        self.assertEqual(r3.status_code, 200)
+        wb3 = openpyxl.load_workbook(io.BytesIO(r3.content))
+        ws3 = wb3.active
+        self.assertEqual(
+            [c.value for c in ws3[1]],
+            ["teacher_id", "teacher_name", "day", "blocked_time_range", "strength", "reason"],
+        )
+        self.assertGreater(ws3.max_row, 1)
+
+        # 04_rooms
+        r4 = client.get(reverse("download_teacher_template", args=["04_rooms"]))
+        self.assertEqual(r4.status_code, 200)
+        wb4 = openpyxl.load_workbook(io.BytesIO(r4.content))
+        ws4 = wb4.active
+        self.assertEqual(
+            [c.value for c in ws4[1]],
+            ["room_code", "room_type", "can_host_theory", "can_host_lab", "capacity", "active"],
+        )
+        self.assertEqual(ws4.max_row, 16)
+
+    def test_four_file_upload_strict_validation_rejects_bad_rows(self):
+        seed_all(reset=True, include_mappings=False)
+        from accounts.importer import validate_four_templates
+
+        t_real = Teacher.objects.get(teacher_code="T01")
+        wb1 = openpyxl.Workbook()
+        ws1 = wb1.active
+        ws1.append([
+            "section", "subject_code", "subject_name", "teacher_id", "teacher_name",
+            "weekly_slots", "is_lab", "duration_slots", "preferred_room", "paired_section_sync",
+        ])
+        # Bad row: valid teacher_name BUT bogus teacher_id ('T999') -> must reject because matching uses teacher_id only!
+        ws1.append(["A", "29252102", "Data Structures", "T999", t_real.name, 3, "FALSE", 1, "113A", "FALSE"])
+        # Bad row: is_lab=TRUE with duration_slots=1 and odd weekly_slots=3 and unknown room
+        ws1.append(["SEC B", "29252106", "DSTRUC Lab", "T01", t_real.name, 3, "TRUE", 1, "UNKNOWN-RM", "TRUE"])
+
+        b1 = io.BytesIO()
+        wb1.save(b1)
+
+        wb3 = openpyxl.Workbook()
+        ws3 = wb3.active
+        ws3.append(["teacher_id", "teacher_name", "day", "blocked_time_range", "strength", "reason"])
+        ws3.append(["BAD-ID", t_real.name, "FRI", "10:00-18:00", "HARD", "Leave"])
+        b3 = io.BytesIO()
+        wb3.save(b3)
+
+        res = validate_four_templates(
+            "CSD",
+            3,
+            {
+                "allocations": (b1.getvalue(), "01_allocations.xlsx"),
+                "teachers": (b3.getvalue(), "03_teachers_availability.xlsx"),
+            },
+        )
+        self.assertFalse(res["is_valid"])
+        joined = "\n".join(res["errors"])
+        self.assertIn("[01_allocations.xlsx] Row 2:", joined)
+        self.assertIn("T999", joined)
+        self.assertIn("[01_allocations.xlsx] Row 3:", joined)
+        self.assertIn("duration_slots=2", joined)
+        self.assertIn("[03_teachers_availability.xlsx] Row 2:", joined)
+        # Confirm zero partial DB writes
+        self.assertEqual(TimetableEntry.objects.filter(branch="CSD", semester=3).count(), 0)
+
+    def test_four_file_upload_preview_inline_edit_submit_and_solve(self):
+        seed_all(reset=True, include_mappings=False)
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        client.get(reverse("select_role", args=["teacher"]))
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSD", "semester": "3"})
+
+        t1 = Teacher.objects.get(department="CSD", teacher_code="T01")
+        t2 = Teacher.objects.get(department="CSD", teacher_code="T02")
+        t3 = Teacher.objects.get(department="CSD", teacher_code="T03")
+
+        # 01_allocations.xlsx
+        wb1 = openpyxl.Workbook()
+        ws1 = wb1.active
+        ws1.append([
+            "section", "subject_code", "subject_name", "teacher_id", "teacher_name",
+            "weekly_slots", "is_lab", "duration_slots", "preferred_room", "paired_section_sync",
+        ])
+        ws1.append(["A", "29252102", "Data Structures", t1.teacher_code, "Display Only Wrong Name", 3, "FALSE", 1, "113A", "FALSE"])
+        ws1.append(["B", "29252102", "Data Structures", t1.teacher_code, "", 3, "FALSE", 1, "113B", "FALSE"])
+        ws1.append(["A", "29252103", "Software Engineering", t3.teacher_code, "", 3, "FALSE", 1, "LT2", "FALSE"])
+        ws1.append(["B", "29252103", "Software Engineering", t3.teacher_code, "", 3, "FALSE", 1, "113B", "FALSE"])
+        ws1.append(["A", "29252106", "DSTRUC Lab", t1.teacher_code, "", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
+        ws1.append(["B", "29252106", "DSTRUC Lab", t1.teacher_code, "", 2, "TRUE", 2, "PL1-LAB", "TRUE"])
+        ws1.append(["A", "29252107", "DBMS Lab", t2.teacher_code, "", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
+        ws1.append(["B", "29252107", "DBMS Lab", t2.teacher_code, "", 2, "TRUE", 2, "PL2-LAB", "TRUE"])
+        b1 = io.BytesIO()
+        wb1.save(b1)
+
+        # 02_constraints.xlsx
+        wb2 = openpyxl.Workbook()
+        ws2 = wb2.active
+        ws2.append(["rule_id", "section", "subject_code", "rule_type", "allowed_days", "time_range", "strength", "notes"])
+        ws2.append(["R1", "A", "29252102", "PIN_DAY_AND_TIME", "MON;WED;FRI", "10:00-12:00", "HARD", "Mon/Wed/Fri morning block"])
+        ws2.append(["R2", "B", "29252102", "PIN_DAYS", "MON;THU;FRI", "", "HARD", "Mon Thu Fri only"])
+        ws2.append(["R3", "A", "29252103", "PIN_TIME", "", "14:00-16:00", "SOFT", "Afternoon preferred"])
+        ws2.append(["R4", "A", "29252106", "AUTO", "", "", "", "Default"])
+        ws2.append(["R5", "ALL", "ALL", "BLOCK_SLOTS", "MON;TUE;WED;THU;FRI", "13:00-14:00", "HARD", "Lunch break"])
+        b2 = io.BytesIO()
+        wb2.save(b2)
+
+        # 03_teachers_availability.xlsx
+        wb3 = openpyxl.Workbook()
+        ws3 = wb3.active
+        ws3.append(["teacher_id", "teacher_name", "day", "blocked_time_range", "strength", "reason"])
+        ws3.append([t3.teacher_code, "Display Only", "FRI", "10:00-18:00", "HARD", "Research duty"])
+        ws3.append([t1.teacher_code, "", "WED", "15:00-18:00", "SOFT", "Dept meeting"])
+        b3 = io.BytesIO()
+        wb3.save(b3)
+
+        # 04_rooms.xlsx (mark SH8 inactive active=FALSE)
+        wb4 = openpyxl.Workbook()
+        ws4 = wb4.active
+        ws4.append(["room_code", "room_type", "can_host_theory", "can_host_lab", "capacity", "active"])
+        ws4.append(["LT2", "LECTURE", "TRUE", "FALSE", 140, "TRUE"])
+        ws4.append(["113A", "CLASSROOM", "TRUE", "FALSE", 70, "TRUE"])
+        ws4.append(["113B", "CLASSROOM", "TRUE", "FALSE", 70, "TRUE"])
+        ws4.append(["SH8", "CLASSROOM", "TRUE", "FALSE", 70, "FALSE"])
+        ws4.append(["PL1-LAB", "LAB", "FALSE", "TRUE", 35, "TRUE"])
+        ws4.append(["PL2-LAB", "BOTH", "TRUE", "TRUE", 40, "TRUE"])
+        b4 = io.BytesIO()
+        wb4.save(b4)
+
+        resp = client.post(
+            reverse("teacher_input"),
+            {
+                "action": "preview_upload",
+                "allocations_file": SimpleUploadedFile("01_allocations.xlsx", b1.getvalue()),
+                "constraints_file": SimpleUploadedFile("02_constraints.xlsx", b2.getvalue()),
+                "teachers_file": SimpleUploadedFile("03_teachers_availability.xlsx", b3.getvalue()),
+                "rooms_file": SimpleUploadedFile("04_rooms.xlsx", b4.getvalue()),
+            },
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Preview &amp; Edit All Data")
+
+        # Submit inline from Preview page (also changing R2 allowed_days inline to MON;THU)
+        ws_sess = client.session["teacher_workspace"]
+        post_data = {
+            "action": "submit_generate",
+            "policy_version": ws_sess["policy_version"],
+            "section_size": "60",
+            "lab_batch_size": "35",
+            "max_labs_per_day": "1",
+            "alloc_count": str(len(ws_sess["allocations"])),
+            "const_count": str(len(ws_sess["constraints"])),
+            "ta_count": str(len(ws_sess["teacher_availability"])),
+            "room_count": str(len(ws_sess["rooms"])),
+        }
+        for i, a in enumerate(ws_sess["allocations"]):
+            post_data[f"alloc_{i}_section"] = a["section"]
+            post_data[f"alloc_{i}_subject_code"] = a["subject_code"]
+            post_data[f"alloc_{i}_subject_name"] = a["subject_name"]
+            post_data[f"alloc_{i}_subject_type"] = a["subject_type"]
+            post_data[f"alloc_{i}_is_nec"] = "TRUE" if a["is_nec"] else "FALSE"
+            post_data[f"alloc_{i}_teacher_id"] = a["teacher_id"]
+            post_data[f"alloc_{i}_teacher_name"] = a["teacher_name"]
+            post_data[f"alloc_{i}_weekly_slots"] = str(a["weekly_slots"])
+            post_data[f"alloc_{i}_is_lab"] = "TRUE" if a["is_lab"] else "FALSE"
+            post_data[f"alloc_{i}_duration_slots"] = str(a["duration_slots"])
+            post_data[f"alloc_{i}_preferred_room"] = a["preferred_room"]
+            post_data[f"alloc_{i}_paired_section_sync"] = "TRUE" if a["paired_section_sync"] else "FALSE"
+        for i, c in enumerate(ws_sess["constraints"]):
+            post_data[f"const_{i}_rule_id"] = c["rule_id"]
+            post_data[f"const_{i}_section"] = c["section"]
+            post_data[f"const_{i}_subject_code"] = c["subject_code"]
+            post_data[f"const_{i}_rule_type"] = c["rule_type"]
+            post_data[f"const_{i}_allowed_days"] = "TUE;THU;FRI" if c["rule_id"] == "R2" else c["allowed_days"]
+            post_data[f"const_{i}_time_range"] = c["time_range"]
+            post_data[f"const_{i}_strength"] = c["strength"]
+            post_data[f"const_{i}_notes"] = c["notes"]
+            if c.get("is_active", True):
+                post_data[f"const_{i}_is_active"] = "on"
+        for i, ta in enumerate(ws_sess["teacher_availability"]):
+            post_data[f"ta_{i}_teacher_id"] = ta["teacher_id"]
+            post_data[f"ta_{i}_teacher_name"] = ta["teacher_name"]
+            post_data[f"ta_{i}_day"] = ta["day"]
+            post_data[f"ta_{i}_blocked_time_range"] = ta["blocked_time_range"]
+            post_data[f"ta_{i}_strength"] = ta["strength"]
+            post_data[f"ta_{i}_reason"] = ta["reason"]
+            if ta.get("is_active", True):
+                post_data[f"ta_{i}_is_active"] = "on"
+        for i, rm in enumerate(ws_sess["rooms"]):
+            post_data[f"room_{i}_room_code"] = rm["room_code"]
+            post_data[f"room_{i}_room_type"] = rm["room_type"]
+            if rm.get("can_host_theory"):
+                post_data[f"room_{i}_can_host_theory"] = "on"
+            if rm.get("can_host_lab"):
+                post_data[f"room_{i}_can_host_lab"] = "on"
+            post_data[f"room_{i}_capacity"] = str(rm["capacity"])
+            if rm.get("active", True):
+                post_data[f"room_{i}_active"] = "on"
+
+        gen_resp = client.post(reverse("teacher_preview"), post_data, follow=True)
+        self.assertEqual(gen_resp.status_code, 200)
+        self.assertContains(gen_resp, "0 clashes")
+
+        audit = audit_schedule(raise_on_error=True)
+        self.assertEqual(audit["total_clashes"], 0)
+        # Confirm inactive room SH8 was never used
+        self.assertEqual(ScheduleSlot.objects.filter(assigned_room__room_name="SH8").count(), 0)
+        # Confirm t3 HARD block on Friday honored
+        self.assertEqual(ScheduleSlot.objects.filter(requirement__teacher=t3, day="Friday").count(), 0)
+        # Confirm inline edit R2 (Sec B 29252102 only Tue/Thu/Fri) honored
+        b_days = set(
+            ScheduleSlot.objects.filter(
+                requirement__branch="CSD", requirement__semester=3, requirement__section="B", requirement__subject__code="29252102"
+            ).values_list("day", flat=True)
+        )
+        self.assertTrue(b_days.issubset({"Tuesday", "Thursday", "Friday"}), msg=f"Inline R2 edit failed: {b_days}")
+        # Confirm generated timetable is visible on teacher_input page too
+        ti_resp = client.get(reverse("teacher_input"))
+        self.assertContains(ti_resp, "Generated Timetable — CSD Sem 3")
+        self.assertContains(ti_resp, "Download PDF")
+
+        # Also verify direct 'submit_four_sheets' button on teacher_input works end-to-end
+        direct_resp = client.post(
+            reverse("teacher_input"),
+            {
+                "action": "submit_four_sheets",
+                "allocations_file": SimpleUploadedFile("01_allocations.xlsx", b1.getvalue()),
+                "constraints_file": SimpleUploadedFile("02_constraints.xlsx", b2.getvalue()),
+                "teachers_file": SimpleUploadedFile("03_teachers_availability.xlsx", b3.getvalue()),
+                "rooms_file": SimpleUploadedFile("04_rooms.xlsx", b4.getvalue()),
+            },
+            follow=True,
+        )
+        self.assertEqual(direct_resp.status_code, 200)
+        self.assertContains(direct_resp, "0 clashes")
+
+    def test_room_capacity_and_inactive_room_and_unpaired_lab_constraints(self):
+        seed_all(reset=True, include_mappings=False)
+        csd = Branch.objects.get(name="CSD")
+        s_th = Subject.objects.get(branch=csd, semester_id=3, code="29252102")
+        t1 = Teacher.objects.get(teacher_code="T01")
+        tiny_room = Room.objects.create(room_name="TINY-20", room_type="THEORY", capacity=20, is_active=True)
+
+        # Pin THEORY (section_size=60) to TINY-20 (capacity 20) -> must reject in pre-check
+        BranchSemesterAssignment.objects.create(
+            branch="CSD", semester=3, subject=s_th, teacher=t1, room=tiny_room, weekly_hours=3
+        )
+        from accounts.sync import sync_branch_semester_to_sections
+        sync_branch_semester_to_sections(branch="CSD", semester=3)
+
+        cap_res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=6.0)
+        self.assertFalse(cap_res.success)
+        self.assertTrue(any("capacity" in d.lower() for d in cap_res.diagnostics))
+
+        # Inactive pinned room -> must reject in pre-check
+        tiny_room.capacity = 80
+        tiny_room.is_active = False
+        tiny_room.save()
+        inact_res = solve_global_timetable(branch="CSD", semester=3, section="A", time_limit_seconds=6.0)
+        self.assertFalse(inact_res.success)
+        self.assertTrue(any("inactive" in d.lower() for d in inact_res.diagnostics))
+
+

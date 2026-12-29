@@ -146,6 +146,14 @@
                         <input type="number" name="max_labs_per_day" min="1" max="3" value="{{ settings_obj.max_labs_per_day }}" required>
                     </div>
                     <div class="field">
+                        <label>Section Size (Theory Min Cap)</label>
+                        <input type="number" name="section_size" min="1" value="{{ settings_obj.section_size }}" required>
+                    </div>
+                    <div class="field">
+                        <label>Lab Batch Size (Lab Min Cap)</label>
+                        <input type="number" name="lab_batch_size" min="1" value="{{ settings_obj.lab_batch_size }}" required>
+                    </div>
+                    <div class="field">
                         <label>NEC Fixed Time Slot</label>
                         <select name="nec_time_slot">
                             {% for ts in teaching_slots %}
@@ -762,6 +770,9 @@
                         <tr><td>Zero Room / Lab Clash</td><td>{{ audit.room_clashes|length }}</td><td>{{ audit.room_clashes|join:"; "|default:"0 Room Clashes" }}</td></tr>
                         <tr><td>Zero Batch / Section Clash</td><td>{{ audit.section_clashes|length }}</td><td>{{ audit.section_clashes|join:"; "|default:"0 Section Clashes" }}</td></tr>
                         <tr><td>Room Type Matching (Theory vs Lab)</td><td>{{ audit.room_type_violations|length }}</td><td>{{ audit.room_type_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Room Capacity &gt;= Section / Lab Batch Size</td><td>{{ audit.capacity_violations|length }}</td><td>{{ audit.capacity_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Active Rooms Only (active = TRUE)</td><td>{{ audit.inactive_room_violations|length }}</td><td>{{ audit.inactive_room_violations|join:"; "|default:"Passed" }}</td></tr>
+                        <tr><td>Weekly Slot Counts == weekly_slots</td><td>{{ audit.weekly_slot_violations|length }}</td><td>{{ audit.weekly_slot_violations|join:"; "|default:"Passed" }}</td></tr>
                         <tr><td>Lunch Break Isolation (1–2 PM)</td><td>{{ audit.lunch_violations|length }}</td><td>{{ audit.lunch_violations|join:"; "|default:"Passed" }}</td></tr>
                         <tr><td>2-Hour Contiguous Lab Rule</td><td>{{ audit.lab_continuity_violations|length }}</td><td>{{ audit.lab_continuity_violations|join:"; "|default:"Passed" }}</td></tr>
                         <tr><td>Max {{ settings_obj.max_labs_per_day }} Lab / Day / Section</td><td>{{ audit.daily_lab_limit_violations|length }}</td><td>{{ audit.daily_lab_limit_violations|join:"; "|default:"Passed" }}</td></tr>

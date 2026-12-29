@@ -67,20 +67,45 @@ def _teacher_unavailable_set(teacher) -> set:
     return blocked
 
 
+def _required_capacity_for_entry(entry: TimetableEntry, settings_obj: ScheduleSettings) -> int:
+    """Returns required room seat count for Theory vs Lab/Project entries."""
+    if entry.subject.type == "LAB":
+        return int(getattr(settings_obj, "lab_batch_size", 35) or 35)
+    if entry.subject.type == "PROJECT_WORKSHOP":
+        return int(getattr(settings_obj, "lab_batch_size", 35) or 35)
+    return int(getattr(settings_obj, "section_size", 60) or 60)
+
+
 def _eligible_rooms_for_entry(
     entry: TimetableEntry,
     theory_rooms: List[Room],
     lab_rooms: List[Room],
     all_rooms: List[Room],
+    settings_obj: Optional[ScheduleSettings] = None,
 ) -> Tuple[List[Room], Optional[str]]:
     """
-    Enforces Room-Type Matching via Room.can_host_theory / Room.can_host_lab:
-      - THEORY -> rooms with can_host_theory=True
-      - LAB -> rooms with can_host_lab=True
-      - PROJECT_WORKSHOP / NEC -> pinned room if set, otherwise any active room
+    Enforces Room-Type Matching, Active Status, and Capacity >= Section/Batch Size:
+      - Inactive rooms (is_active=False) are never eligible
+      - THEORY -> rooms with can_host_theory=True and capacity >= section_size
+      - LAB -> rooms with can_host_lab=True and capacity >= lab_batch_size
+      - PROJECT_WORKSHOP / NEC -> pinned room if active & sized, otherwise any active room meeting capacity
     """
+    settings_obj = settings_obj or ScheduleSettings.get_solo()
+    req_cap = _required_capacity_for_entry(entry, settings_obj)
     subj_type = entry.subject.type
     pinned = entry.room
+
+    if pinned:
+        if not pinned.is_active:
+            return [], (
+                f"Inactive room conflict for {entry.branch}-{entry.semester}{entry.section} "
+                f"'{entry.subject.name}': pinned room '{pinned.room_name}' is marked inactive (active=FALSE)."
+            )
+        if pinned.capacity < req_cap:
+            return [], (
+                f"Room capacity conflict for {entry.branch}-{entry.semester}{entry.section} "
+                f"'{entry.subject.name}': room '{pinned.room_name}' capacity ({pinned.capacity}) < required size ({req_cap})."
+            )
 
     if subj_type == "THEORY":
         if pinned:
@@ -90,7 +115,13 @@ def _eligible_rooms_for_entry(
                     f"'{entry.subject.name}': THEORY subject cannot be hosted in LAB-only room '{pinned.room_name}'."
                 )
             return [pinned], None
-        return theory_rooms, None
+        sized = [r for r in theory_rooms if r.is_active and r.capacity >= req_cap]
+        if not sized:
+            return [], (
+                f"Insufficient Theory room capacity for {entry.branch}-{entry.semester}{entry.section} "
+                f"'{entry.subject.name}': no active Theory classroom has capacity >= {req_cap}."
+            )
+        return sized, None
 
     if subj_type == "LAB":
         if pinned:
@@ -100,11 +131,18 @@ def _eligible_rooms_for_entry(
                     f"'{entry.subject.name}': LAB subject cannot be hosted in THEORY-only room '{pinned.room_name}'."
                 )
             return [pinned], None
-        return lab_rooms, None
+        sized = [r for r in lab_rooms if r.is_active and r.capacity >= req_cap]
+        if not sized:
+            return [], (
+                f"Insufficient Lab room capacity for {entry.branch}-{entry.semester}{entry.section} "
+                f"'{entry.subject.name}': no active Lab room has capacity >= {req_cap}."
+            )
+        return sized, None
 
     if pinned:
         return [pinned], None
-    return all_rooms, None
+    sized = [r for r in all_rooms if r.is_active and r.capacity >= req_cap]
+    return (sized if sized else all_rooms), None
 
 
 def _has_teacher_clash_free_derangement(
@@ -155,7 +193,7 @@ def _validate_paired_labs(
     """
     by_sec = defaultdict(list)
     for e in entries:
-        if e.subject.type == "LAB" and e.batch == "ALL" and e.effective_hours > 0:
+        if e.subject.type == "LAB" and e.batch == "ALL" and e.effective_hours > 0 and e.paired_section_sync:
             by_sec[(e.branch, e.semester, e.section)].append(e)
 
     paired_groups = []
@@ -427,6 +465,9 @@ def format_audit_report(audit: Dict) -> str:
         ("Room / Lab Clashes", audit["room_clashes"]),
         ("Section Clashes", audit["section_clashes"]),
         ("Room Type Violations", audit["room_type_violations"]),
+        ("Room Capacity Violations", audit.get("capacity_violations", [])),
+        ("Inactive Room Violations", audit.get("inactive_room_violations", [])),
+        ("Weekly Slot Count Violations", audit.get("weekly_slot_violations", [])),
         ("Lunch Break Violations", audit["lunch_violations"]),
         ("Lab Continuity Violations", audit["lab_continuity_violations"]),
         ("Daily Lab Limit Violations", audit["daily_lab_limit_violations"]),
@@ -442,20 +483,27 @@ def format_audit_report(audit: Dict) -> str:
     return "\n".join(lines)
 
 
-def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
+def audit_schedule(
+    slots=None,
+    raise_on_error: bool = False,
+    expected_entries: Optional[List[TimetableEntry]] = None,
+) -> Dict:
     """
-    Post-generation Automatic Validation Pass.
+    Post-generation Automatic Validation Pass (Independent Verifier).
     Checks ALL hard constraints:
       - Zero Teacher Clashes (respecting lab_instructor when assigned)
       - Zero Room / Lab Clashes
       - Zero Batch / Section Clashes
-      - Room Type Matching (Theory vs Lab)
+      - Room Type Matching (Theory vs Lab) & Active Rooms Only
+      - Room Capacity >= Section/Batch Size
+      - Weekly Slot Counts == weekly_slots for every scheduled subject & section
       - Lunch Break Isolation (01:00 PM - 02:00 PM)
       - 2-Hour Contiguous Lab Rule (no split across break)
       - Max Labs Per Day Per Section
-      - Zero Mid-Day Student Gaps
+      - Zero Mid-Day Student Gaps (bubble constraint)
       - NEC Rule (1 hr/week, fixed distinct day per year, synchronized across branches, no overlaps)
-      - Paired-Section Lab Rule (same slot for A & B, different lab subjects, alternating across week)
+      - Paired-Section Lab Rule (when paired_section_sync=True: same slot for A & B, different lab subjects)
+      - Active HARD Policy Rules (PIN_DAY/PIN_DAYS, PIN_TIME, PIN_DAY_AND_TIME, BLOCK_SLOTS, BLOCK_TEACHER)
     """
     if slots is None:
         slots = list(
@@ -484,6 +532,8 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
     section_day_labs = defaultdict(set)
     section_day_busy = defaultdict(set)
     two_hour_slots_by_req_day = defaultdict(list)
+    slot_counts_by_req = defaultdict(int)
+    seen_reqs = {}
 
     # For NEC & Paired-Lab audits
     nec_slots_by_year = defaultdict(list)
@@ -495,6 +545,9 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
     room_clashes = []
     section_clashes = []
     room_type_violations = []
+    capacity_violations = []
+    inactive_room_violations = []
+    weekly_slot_violations = []
     lunch_violations = []
     lab_continuity_violations = []
     daily_lab_limit_violations = []
@@ -505,6 +558,8 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
 
     for slot in slots:
         req = slot.requirement
+        seen_reqs[req.id] = req
+        slot_counts_by_req[req.id] += 1
         room = slot.room_obj
         day = slot.day
         ts = slot.time_slot
@@ -519,6 +574,15 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
 
         if room:
             by_room[(room.id, day, ts)].append(slot)
+            if not room.is_active:
+                inactive_room_violations.append(
+                    f"Inactive room '{room.room_name}' used by {req} on {day} {ts}"
+                )
+            req_cap = _required_capacity_for_entry(req, settings_obj)
+            if room.capacity < req_cap:
+                capacity_violations.append(
+                    f"Room '{room.room_name}' capacity ({room.capacity}) < required ({req_cap}) for {req} on {day} {ts}"
+                )
             if req.subject.type == "THEORY" and not room.can_host_theory:
                 room_type_violations.append(
                     f"THEORY '{req.subject.name}' in LAB-only room '{room.room_name}' on {day} {ts}"
@@ -555,7 +619,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                 section_day_labs[(sec_key, "A", day)].add(req.id)
             if req.batch in ("ALL", "B"):
                 section_day_labs[(sec_key, "B", day)].add(req.id)
-            if req.batch == "ALL":
+            if req.batch == "ALL" and req.paired_section_sync:
                 paired_lab_map[(req.branch, req.semester, req.section, day, ts)].append(slot)
                 paired_lab_subjects[(req.branch, req.semester, req.section)].add(req.subject_id)
 
@@ -698,6 +762,15 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                                 f"both Sec {sec_a} and Sec {sec_b} scheduled the same lab subject simultaneously."
                             )
 
+    # Weekly slot counts audit
+    check_targets = expected_entries if expected_entries is not None else list(seen_reqs.values())
+    for req in check_targets:
+        actual = slot_counts_by_req.get(req.id, 0)
+        if actual != req.effective_hours:
+            weekly_slot_violations.append(
+                f"{req}: scheduled {actual} hr(s)/week, expected {req.effective_hours} hr(s)/week."
+            )
+
     # Active HARD Policy Rules Audit
     pv = settings_obj.active_policy_version or "2026-ODD"
     hard_rules = list(
@@ -711,9 +784,10 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
         req_day_counts[(req.id, slot.day)] += 1
         s_idx = TEACHING_SLOTS.index(slot.time_slot) if slot.time_slot in TEACHING_SLOTS else -1
         for rule in hard_rules:
-            if rule.rule_type == "AUTO":
+            rtype = "PIN_DAYS" if (rule.rule_type or "").upper() == "PIN_DAY" else rule.rule_type
+            if rtype == "AUTO":
                 continue
-            if rule.rule_type == "BLOCK_TEACHER":
+            if rtype == "BLOCK_TEACHER":
                 if rule.teacher_id and req.effective_teacher_id != rule.teacher_id:
                     continue
                 if not rule_matches_entry(rule, req):
@@ -723,24 +797,24 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
 
             r_days = parse_days_input(rule.allowed_days) or list(days)
             r_slots, touches_lunch = parse_time_range_to_slot_indices(rule.time_range)
-            if rule.rule_type in ("PIN_DAYS", "PIN_DAY_AND_TIME") and rule.allowed_days:
+            if rtype in ("PIN_DAYS", "PIN_DAY_AND_TIME") and rule.allowed_days:
                 allowed_d = set(parse_days_input(rule.allowed_days))
                 if allowed_d and slot.day not in allowed_d:
                     rule_violations.append(
                         f"Rule {rule.rule_code or rule.id}: {req} scheduled on {slot.day}, allowed {sorted(allowed_d)}."
                     )
-            if rule.rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME") and r_slots:
+            if rtype in ("PIN_TIME", "PIN_DAY_AND_TIME") and r_slots:
                 if s_idx not in r_slots:
                     rule_violations.append(
                         f"Rule {rule.rule_code or rule.id}: {req} scheduled at {slot.time_slot}, outside pinned time {rule.time_range}."
                     )
-            if rule.rule_type in ("BLOCK_SLOTS", "BLOCK_TEACHER"):
+            if rtype in ("BLOCK_SLOTS", "BLOCK_TEACHER"):
                 if r_slots:
                     target_s = set(r_slots)
                 elif touches_lunch:
                     # 13:00-14:00 is already enforced by LUNCH_SLOT; no teaching slots are blocked by this range
                     target_s = set()
-                elif rule.rule_type == "BLOCK_TEACHER":
+                elif rtype == "BLOCK_TEACHER":
                     target_s = set(range(len(TEACHING_SLOTS)))
                 else:
                     target_s = set()
@@ -748,7 +822,7 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
                     rule_violations.append(
                         f"Rule {rule.rule_code or rule.id}: {req} placed in blocked slot {slot.day} {slot.time_slot}."
                     )
-            if rule.rule_type == "MAX_PER_DAY" and rule.max_per_day:
+            if rtype == "MAX_PER_DAY" and rule.max_per_day:
                 if req_day_counts[(req.id, slot.day)] > rule.max_per_day:
                     rule_violations.append(
                         f"Rule {rule.rule_code or rule.id}: {req} exceeded max {rule.max_per_day}/day on {slot.day}."
@@ -759,6 +833,9 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
         + len(room_clashes)
         + len(section_clashes)
         + len(room_type_violations)
+        + len(capacity_violations)
+        + len(inactive_room_violations)
+        + len(weekly_slot_violations)
         + len(lunch_violations)
         + len(lab_continuity_violations)
         + len(daily_lab_limit_violations)
@@ -776,6 +853,9 @@ def audit_schedule(slots=None, raise_on_error: bool = False) -> Dict:
         "room_clashes": room_clashes,
         "section_clashes": section_clashes,
         "room_type_violations": room_type_violations,
+        "capacity_violations": capacity_violations,
+        "inactive_room_violations": inactive_room_violations,
+        "weekly_slot_violations": weekly_slot_violations,
         "lunch_violations": lunch_violations,
         "lab_continuity_violations": lab_continuity_violations,
         "daily_lab_limit_violations": daily_lab_limit_violations,
@@ -795,12 +875,14 @@ def _assign_rooms_stage2(
     lab_rooms: List[Room],
     all_rooms: List[Room],
     locked_room_busy: set,
+    settings_obj: Optional[ScheduleSettings] = None,
 ) -> Optional[List[Tuple[int, int, int, int]]]:
     """
     Stage 2 CP-SAT Room Assignment:
-    Assigns exact rooms with zero clashes, preserving same-room continuity for
-    2-hour labs and prioritizing Subject.preferred_room (e.g., DCD-LAB).
+    Assigns exact active rooms with zero clashes and sufficient capacity,
+    preserving same-room continuity for 2-hour labs and prioritizing Subject.preferred_room.
     """
+    settings_obj = settings_obj or ScheduleSettings.get_solo()
     model = cp_model.CpModel()
     room_occ = defaultdict(list)
     session_room_vars = []
@@ -811,7 +893,9 @@ def _assign_rooms_stage2(
         d_idx = sess["d_idx"]
         slots_tuple = sess["slots"]
 
-        elig_rooms, _ = _eligible_rooms_for_entry(entry, theory_rooms, lab_rooms, all_rooms)
+        elig_rooms, _ = _eligible_rooms_for_entry(
+            entry, theory_rooms, lab_rooms, all_rooms, settings_obj=settings_obj
+        )
         pref_room_id = entry.subject.preferred_room_id
         cand_vars = []
 
@@ -898,15 +982,18 @@ def solve_global_timetable(
     nec_slot = settings_obj.nec_time_slot or DEFAULT_NEC_TIME_SLOT
 
     all_rooms = list(Room.objects.filter(is_active=True))
-    theory_rooms = [r for r in all_rooms if r.can_host_theory]
-    lab_rooms = [r for r in all_rooms if r.can_host_lab]
+    theory_rooms = [r for r in all_rooms if r.can_host_theory and r.capacity >= settings_obj.section_size]
+    lab_rooms = [r for r in all_rooms if r.can_host_lab and r.capacity >= settings_obj.lab_batch_size]
 
     if not theory_rooms or not lab_rooms:
         return SolveResult(
             success=False,
             status_name="INVALID_INFRASTRUCTURE",
-            message="Both Lecture Classrooms (THEORY) and Laboratories (LAB) must exist before generating.",
-            diagnostics=["Missing THEORY or LAB rooms in database."],
+            message=(
+                f"Active Lecture Classrooms (capacity >= {settings_obj.section_size}) and "
+                f"Laboratories (capacity >= {settings_obj.lab_batch_size}) must exist before generating."
+            ),
+            diagnostics=["Missing active / adequately sized THEORY or LAB rooms in database."],
         )
 
     is_partial = all(v is not None for v in (branch, semester, section))
@@ -942,10 +1029,12 @@ def solve_global_timetable(
             diagnostics=["Please add subject-faculty assignments first."],
         )
 
-    # Pre-validate room-type, NEC config/teachers, and paired-section lab feasibility
+    # Pre-validate room-type, active status, capacity, NEC config/teachers, and paired-section lab feasibility
     pre_issues: List[str] = []
     for entry in entries:
-        _, err = _eligible_rooms_for_entry(entry, theory_rooms, lab_rooms, all_rooms)
+        _, err = _eligible_rooms_for_entry(
+            entry, theory_rooms, lab_rooms, all_rooms, settings_obj=settings_obj
+        )
         if err:
             pre_issues.append(err)
 
@@ -1475,6 +1564,7 @@ def solve_global_timetable(
         lab_rooms=lab_rooms,
         all_rooms=all_rooms,
         locked_room_busy=locked_room_busy,
+        settings_obj=settings_obj,
     )
 
     if room_assignments is None:
@@ -1511,7 +1601,22 @@ def solve_global_timetable(
             ScheduleSlot.objects.bulk_create(new_slots)
 
             # Automatic strict validation pass — fails loudly & rolls back if any clash exists
-            audit = audit_schedule()
+            audit_expected = None if is_partial else entries
+            if is_partial:
+                # Verify newly generated partial scope has exact weekly_slots AND full DB has 0 clashes
+                audit = audit_schedule()
+                partial_counts = defaultdict(int)
+                for sl in new_slots:
+                    partial_counts[sl.requirement_id] += 1
+                for req in entries:
+                    if partial_counts.get(req.id, 0) != req.effective_hours:
+                        audit["weekly_slot_violations"].append(
+                            f"{req}: scheduled {partial_counts.get(req.id, 0)} hr(s)/week, expected {req.effective_hours} hr(s)/week."
+                        )
+                        audit["total_clashes"] += 1
+                        audit["is_valid"] = False
+            else:
+                audit = audit_schedule(expected_entries=audit_expected)
             print(format_audit_report(audit))
             if not audit["is_valid"]:
                 raise ScheduleValidationError(format_audit_report(audit))

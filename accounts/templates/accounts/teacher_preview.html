@@ -1,0 +1,411 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Preview &amp; Inline Editor | MITS Gwalior</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{% static 'accounts/teacher-style.css' %}">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
+body { background: #f4f7f6; color: #1e293b; overflow-x: hidden; }
+.wrap { max-width: 1400px; margin: 22px auto; padding: 0 18px 60px; }
+.top-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.top-bar h2 { color: #0f4c75; font-size: 1.35rem; }
+.nav-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.nav-pill { padding: 9px 16px; border-radius: 25px; text-decoration: none; color: #fff; font-size: 0.84rem; font-weight: 600; background: #0f4c75; border: none; cursor: pointer; display: inline-block; }
+.nav-pill.blue { background: #3282b8; }
+.nav-pill.green { background: #27ae60; }
+.nav-pill.amber { background: #d97706; }
+.nav-pill.red { background: #c0392b; }
+.alert-msg { padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; font-size: 0.88rem; white-space: pre-line; line-height: 1.5; }
+.alert-msg.success { background: #e8f5e9; color: #1b5e20; border-left: 4px solid #2e7d32; }
+.alert-msg.error { background: #ffebee; color: #b71c1c; border-left: 4px solid #c62828; }
+.card { background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.06); margin-bottom: 22px; }
+.card h3 { color: #0f4c75; font-size: 1.08rem; margin-bottom: 10px; }
+.sub-note { font-size: 0.82rem; color: #64748b; margin-bottom: 14px; }
+.grid-cfg { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.field label { display: block; font-size: 0.78rem; font-weight: 600; color: #475569; margin-bottom: 4px; }
+.field input, .field select { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem; background: #fff; }
+.tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 10px; border: 1px solid #e2e8f0; }
+table.edit-tbl { width: 100%; min-width: 780px; border-collapse: collapse; background: #fff; }
+table.edit-tbl th, table.edit-tbl td { padding: 8px 8px; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #f1f5f9; font-size: 0.8rem; text-align: left; vertical-align: middle; }
+table.edit-tbl th { background: #0f4c75; color: #fff; font-weight: 600; }
+table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.edit-tbl select {
+    width: 100%; min-width: 70px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.78rem; background: #fff;
+}
+.ro-txt { font-size: 0.78rem; color: #475569; font-weight: 500; }
+.add-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1; align-items: end; }
+.badge-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.t-chip { background: #e6eff6; color: #0f4c75; padding: 4px 10px; border-radius: 14px; font-size: 0.75rem; font-weight: 600; }
+.sticky-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+@media (max-width: 768px) {
+    .top-bar { flex-direction: column; align-items: stretch; }
+    .nav-pill { width: 100%; text-align: center; }
+    .grid-cfg, .add-strip { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header class="logo-box">
+    <div class="logo"><img src="{% static 'accounts/mits.png' %}" alt="MITS Logo"></div>
+    <div class="name">
+        <h1 class="name1">MADHAV INSTITUTE OF TECHNOLOGY &amp; SCIENCE</h1>
+        <h2 class="name2">GWALIOR (M.P.), INDIA — Preview &amp; Inline Verification</h2>
+    </div>
+</header>
+
+<div class="wrap">
+    <div class="top-bar">
+        <div>
+            <h2>Preview &amp; Edit All Data: {{ program }} &bull; {{ branch }} &bull; Semester {{ semester }}</h2>
+            <small style="color:#64748b;">Every field is editable inline. Teacher matching strictly uses <code>teacher_id</code> (names are display-only).</small>
+        </div>
+        <div class="nav-pills">
+            <a href="{% url 'teacher_input' %}" class="nav-pill blue">Back to Input</a>
+            <a href="{% url 'program_select' %}" class="nav-pill">Switch Dept / Sem</a>
+            <a href="{% url 'timetable_view' %}?branch={{ branch }}&semester={{ semester }}&section=A" class="nav-pill">View Timetable</a>
+            <a href="{% url 'admin_panel' %}" class="nav-pill green">Admin Panel</a>
+            <a href="{% url 'teacher_logout' %}" class="nav-pill red">Logout ({{ request.user.username }})</a>
+        </div>
+    </div>
+
+    {% if messages %}
+        {% for message in messages %}
+            <div class="alert-msg {% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</div>
+        {% endfor %}
+    {% endif %}
+
+    {% if validation_errors %}
+    <div class="alert-msg error">
+        <strong>Validation Errors (Nothing saved to DB):</strong>
+        {% for err in validation_errors %}
+&bull; {{ err }}{% endfor %}
+    </div>
+    {% endif %}
+
+    <form method="post">
+        {% csrf_token %}
+
+        <!-- 1. Section & Capacity Config -->
+        <div class="card">
+            <h3>1. Sections (A &amp; B), Capacity &amp; Active Policy Settings</h3>
+            <div class="grid-cfg">
+                <div class="field">
+                    <label>Policy Version</label>
+                    <select name="policy_version">
+                        {% for pv in policy_versions %}
+                            <option value="{{ pv.code }}" {% if ws.policy_version == pv.code %}selected{% endif %}>{{ pv.code }}</option>
+                        {% empty %}
+                            <option value="{{ ws.policy_version }}">{{ ws.policy_version }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label>Section Size (Theory Min Capacity)</label>
+                    <input type="number" name="section_size" min="1" value="{{ ws.section_size }}" required>
+                </div>
+                <div class="field">
+                    <label>Lab Batch Size (Lab Min Capacity)</label>
+                    <input type="number" name="lab_batch_size" min="1" value="{{ ws.lab_batch_size }}" required>
+                </div>
+                <div class="field">
+                    <label>Max Labs / Day / Section</label>
+                    <input type="number" name="max_labs_per_day" min="1" max="3" value="{{ ws.max_labs_per_day }}" required>
+                </div>
+                <div class="field">
+                    <label style="display:flex; align-items:center; gap:8px; margin-top:24px;">
+                        <input type="checkbox" name="include_saturday" style="width:auto;" {% if ws.include_saturday %}checked{% endif %}>
+                        Include Saturday
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. Allocations & Full Subject Details -->
+        <div class="card">
+            <h3>2. Uploaded / Derived Allocations &amp; Full Subject Details ({{ ws.allocations|length }})</h3>
+            <p class="sub-note">Edit section, subject name, <code>teacher_id</code> (strict DB ID match), weekly slots, lab duration, preferred room, or paired sync.</p>
+            <input type="hidden" name="alloc_count" value="{{ ws.allocations|length }}">
+            <div class="tbl-wrap">
+                <table class="edit-tbl">
+                    <thead>
+                        <tr>
+                            <th>Sec</th><th>Subj Code</th><th>Subject Name</th><th>Type</th>
+                            <th>Teacher ID (Match Key)</th><th>Teacher Name (Display)</th>
+                            <th>Weekly Slots</th><th>Is Lab</th><th>Dur</th><th>Pref Room</th><th>Paired Sync</th><th>Del</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for a in ws.allocations %}
+                        <tr>
+                            <td>
+                                <select name="alloc_{{ forloop.counter0 }}_section">
+                                    <option value="A" {% if a.section == "A" %}selected{% endif %}>A</option>
+                                    <option value="B" {% if a.section == "B" %}selected{% endif %}>B</option>
+                                    <option value="ALL" {% if a.section == "ALL" %}selected{% endif %}>ALL</option>
+                                </select>
+                            </td>
+                            <td>
+                                <input type="text" name="alloc_{{ forloop.counter0 }}_subject_code" value="{{ a.subject_code }}">
+                                <input type="hidden" name="alloc_{{ forloop.counter0 }}_subject_type" value="{{ a.subject_type }}">
+                                <input type="hidden" name="alloc_{{ forloop.counter0 }}_is_nec" value="{% if a.is_nec %}TRUE{% else %}FALSE{% endif %}">
+                            </td>
+                            <td><input type="text" name="alloc_{{ forloop.counter0 }}_subject_name" value="{{ a.subject_name }}"></td>
+                            <td><span class="ro-txt">{{ a.subject_type }}{% if a.is_nec %} (NEC){% endif %}</span></td>
+                            <td>
+                                <select name="alloc_{{ forloop.counter0 }}_teacher_id">
+                                    <option value="">-- Optional for NEC --</option>
+                                    {% for t in teachers %}
+                                        <option value="{{ t.teacher_code }}" {% if a.teacher_id == t.teacher_code %}selected{% endif %}>{{ t.teacher_code }} — {{ t.name }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
+                            <td>
+                                <span class="ro-txt">{{ a.teacher_name|default:"—" }}</span>
+                                <input type="hidden" name="alloc_{{ forloop.counter0 }}_teacher_name" value="{{ a.teacher_name }}">
+                            </td>
+                            <td><input type="number" name="alloc_{{ forloop.counter0 }}_weekly_slots" min="1" max="8" value="{{ a.weekly_slots }}"></td>
+                            <td>
+                                <select name="alloc_{{ forloop.counter0 }}_is_lab">
+                                    <option value="FALSE" {% if not a.is_lab %}selected{% endif %}>FALSE</option>
+                                    <option value="TRUE" {% if a.is_lab %}selected{% endif %}>TRUE</option>
+                                </select>
+                            </td>
+                            <td><input type="number" name="alloc_{{ forloop.counter0 }}_duration_slots" min="1" max="2" value="{{ a.duration_slots }}"></td>
+                            <td>
+                                <select name="alloc_{{ forloop.counter0 }}_preferred_room">
+                                    <option value="">Auto</option>
+                                    {% for rm in ws.rooms %}
+                                        <option value="{{ rm.room_code }}" {% if a.preferred_room == rm.room_code %}selected{% endif %}>{{ rm.room_code }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
+                            <td>
+                                <select name="alloc_{{ forloop.counter0 }}_paired_section_sync">
+                                    <option value="TRUE" {% if a.paired_section_sync %}selected{% endif %}>TRUE</option>
+                                    <option value="FALSE" {% if not a.paired_section_sync %}selected{% endif %}>FALSE</option>
+                                </select>
+                            </td>
+                            <td style="text-align:center;"><input type="checkbox" name="alloc_{{ forloop.counter0 }}_delete"></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="add-strip">
+                <div class="field"><label>Add Sec</label><select name="new_alloc_section"><option value="A">A</option><option value="B">B</option><option value="ALL">ALL</option></select></div>
+                <div class="field"><label>Subject Code</label><select name="new_alloc_subject_code"><option value="">Select Subject</option>{% for s in subjects %}<option value="{{ s.code }}">{{ s.code }} — {{ s.name }}</option>{% endfor %}</select></div>
+                <div class="field"><label>Teacher ID</label><select name="new_alloc_teacher_id"><option value="">Select Teacher</option>{% for t in teachers %}<option value="{{ t.teacher_code }}">{{ t.teacher_code }} — {{ t.name }}</option>{% endfor %}</select></div>
+                <div class="field"><label>Weekly Slots</label><input type="number" name="new_alloc_weekly_slots" value="3" min="1" max="8"></div>
+                <div class="field"><label>Pref Room</label><input type="text" name="new_alloc_preferred_room" placeholder="Optional"></div>
+                <div class="field"><button type="submit" name="action" value="add_alloc" class="nav-pill blue" style="width:100%;">+ Add Allocation</button></div>
+            </div>
+        </div>
+
+        <!-- 3. Teachers Directory & 03 Teacher Availability -->
+        <div class="card">
+            <h3>3. Faculty Directory &amp; Teacher Unavailability (03_teachers_availability)</h3>
+            <div class="badge-list">
+                {% for t in teachers %}
+                    <span class="t-chip">{{ t.teacher_code }}: {{ t.name }}</span>
+                {% endfor %}
+            </div>
+            <input type="hidden" name="ta_count" value="{{ ws.teacher_availability|length }}">
+            <div class="tbl-wrap">
+                <table class="edit-tbl">
+                    <thead>
+                        <tr><th>Teacher ID</th><th>Teacher Name (Display)</th><th>Day(s)</th><th>Blocked Time Range</th><th>Strength</th><th>Reason</th><th>Active</th><th>Del</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for ta in ws.teacher_availability %}
+                        <tr>
+                            <td>
+                                <select name="ta_{{ forloop.counter0 }}_teacher_id">
+                                    {% for t in teachers %}
+                                        <option value="{{ t.teacher_code }}" {% if ta.teacher_id == t.teacher_code %}selected{% endif %}>{{ t.teacher_code }} — {{ t.name }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
+                            <td><span class="ro-txt">{{ ta.teacher_name }}</span><input type="hidden" name="ta_{{ forloop.counter0 }}_teacher_name" value="{{ ta.teacher_name }}"></td>
+                            <td><input type="text" name="ta_{{ forloop.counter0 }}_day" value="{{ ta.day }}"></td>
+                            <td><input type="text" name="ta_{{ forloop.counter0 }}_blocked_time_range" value="{{ ta.blocked_time_range }}"></td>
+                            <td>
+                                <select name="ta_{{ forloop.counter0 }}_strength">
+                                    <option value="HARD" {% if ta.strength == "HARD" %}selected{% endif %}>HARD</option>
+                                    <option value="SOFT" {% if ta.strength == "SOFT" %}selected{% endif %}>SOFT</option>
+                                </select>
+                            </td>
+                            <td><input type="text" name="ta_{{ forloop.counter0 }}_reason" value="{{ ta.reason }}"></td>
+                            <td style="text-align:center;"><input type="checkbox" name="ta_{{ forloop.counter0 }}_is_active" {% if ta.is_active %}checked{% endif %}></td>
+                            <td style="text-align:center;"><input type="checkbox" name="ta_{{ forloop.counter0 }}_delete"></td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="8" class="ro-txt">No teacher unavailability blocks defined yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="add-strip">
+                <div class="field"><label>Teacher ID</label><select name="new_ta_teacher_id"><option value="">Select Teacher</option>{% for t in teachers %}<option value="{{ t.teacher_code }}">{{ t.teacher_code }} — {{ t.name }}</option>{% endfor %}</select></div>
+                <div class="field"><label>Day</label><input type="text" name="new_ta_day" placeholder="FRI"></div>
+                <div class="field"><label>Blocked Range</label><input type="text" name="new_ta_time_range" placeholder="10:00-18:00"></div>
+                <div class="field"><label>Strength</label><select name="new_ta_strength"><option value="HARD">HARD</option><option value="SOFT">SOFT</option></select></div>
+                <div class="field"><label>Reason</label><input type="text" name="new_ta_reason" placeholder="Meeting / Duty"></div>
+                <div class="field"><button type="submit" name="action" value="add_ta" class="nav-pill blue" style="width:100%;">+ Add Block</button></div>
+            </div>
+        </div>
+
+        <!-- 4. Rooms (04_rooms) -->
+        <div class="card">
+            <h3>4. Rooms &amp; Infrastructure (04_rooms)</h3>
+            <input type="hidden" name="room_count" value="{{ ws.rooms|length }}">
+            <div class="tbl-wrap">
+                <table class="edit-tbl">
+                    <thead>
+                        <tr><th>Room Code</th><th>Room Type</th><th>Can Host Theory</th><th>Can Host Lab</th><th>Capacity</th><th>Active</th><th>Del</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for rm in ws.rooms %}
+                        <tr>
+                            <td><input type="text" name="room_{{ forloop.counter0 }}_room_code" value="{{ rm.room_code }}"></td>
+                            <td>
+                                <select name="room_{{ forloop.counter0 }}_room_type">
+                                    {% for rt in room_types %}
+                                        <option value="{{ rt }}" {% if rm.room_type == rt %}selected{% endif %}>{{ rt }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
+                            <td style="text-align:center;"><input type="checkbox" name="room_{{ forloop.counter0 }}_can_host_theory" {% if rm.can_host_theory %}checked{% endif %}></td>
+                            <td style="text-align:center;"><input type="checkbox" name="room_{{ forloop.counter0 }}_can_host_lab" {% if rm.can_host_lab %}checked{% endif %}></td>
+                            <td><input type="number" name="room_{{ forloop.counter0 }}_capacity" min="1" value="{{ rm.capacity }}"></td>
+                            <td style="text-align:center;"><input type="checkbox" name="room_{{ forloop.counter0 }}_active" {% if rm.active %}checked{% endif %}></td>
+                            <td style="text-align:center;"><input type="checkbox" name="room_{{ forloop.counter0 }}_delete"></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="add-strip">
+                <div class="field"><label>Room Code</label><input type="text" name="new_room_code" placeholder="e.g. LT3"></div>
+                <div class="field"><label>Type</label><select name="new_room_type">{% for rt in room_types %}<option value="{{ rt }}">{{ rt }}</option>{% endfor %}</select></div>
+                <div class="field"><label>Capacity</label><input type="number" name="new_room_capacity" value="70" min="1"></div>
+                <div class="field"><button type="submit" name="action" value="add_room" class="nav-pill blue" style="width:100%;">+ Add Room</button></div>
+            </div>
+        </div>
+
+        <!-- 5. Rules from 02_constraints & Admin Panel Policy Rules -->
+        <div class="card">
+            <h3>5. Scheduling Rules (02_constraints) &amp; Admin Panel Policy Rules</h3>
+            <input type="hidden" name="const_count" value="{{ ws.constraints|length }}">
+            <div class="tbl-wrap">
+                <table class="edit-tbl">
+                    <thead>
+                        <tr><th>Rule ID</th><th>Sec</th><th>Subject Code</th><th>Rule Type</th><th>Allowed Days</th><th>Time Range</th><th>Strength</th><th>Notes</th><th>Active</th><th>Del</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for c in ws.constraints %}
+                        <tr>
+                            <td><input type="text" name="const_{{ forloop.counter0 }}_rule_id" value="{{ c.rule_id }}"></td>
+                            <td>
+                                <select name="const_{{ forloop.counter0 }}_section">
+                                    <option value="ALL" {% if c.section == "ALL" %}selected{% endif %}>ALL</option>
+                                    <option value="A" {% if c.section == "A" %}selected{% endif %}>A</option>
+                                    <option value="B" {% if c.section == "B" %}selected{% endif %}>B</option>
+                                </select>
+                            </td>
+                            <td><input type="text" name="const_{{ forloop.counter0 }}_subject_code" value="{{ c.subject_code }}"></td>
+                            <td>
+                                <select name="const_{{ forloop.counter0 }}_rule_type">
+                                    {% for rt in rule_types %}
+                                        <option value="{{ rt }}" {% if c.rule_type == rt %}selected{% endif %}>{{ rt }}</option>
+                                    {% endfor %}
+                                </select>
+                            </td>
+                            <td><input type="text" name="const_{{ forloop.counter0 }}_allowed_days" value="{{ c.allowed_days }}" placeholder="MON;THU;FRI"></td>
+                            <td><input type="text" name="const_{{ forloop.counter0 }}_time_range" value="{{ c.time_range }}" placeholder="10:00-12:00"></td>
+                            <td>
+                                <select name="const_{{ forloop.counter0 }}_strength">
+                                    <option value="HARD" {% if c.strength == "HARD" %}selected{% endif %}>HARD</option>
+                                    <option value="SOFT" {% if c.strength == "SOFT" %}selected{% endif %}>SOFT</option>
+                                </select>
+                            </td>
+                            <td><input type="text" name="const_{{ forloop.counter0 }}_notes" value="{{ c.notes }}"></td>
+                            <td style="text-align:center;"><input type="checkbox" name="const_{{ forloop.counter0 }}_is_active" {% if c.is_active %}checked{% endif %}></td>
+                            <td style="text-align:center;"><input type="checkbox" name="const_{{ forloop.counter0 }}_delete"></td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="10" class="ro-txt">No scoped rules yet. Add one below or via 02_constraints.xlsx.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="add-strip">
+                <div class="field"><label>Rule ID</label><input type="text" name="new_const_rule_id" placeholder="R6"></div>
+                <div class="field"><label>Sec</label><select name="new_const_section"><option value="ALL">ALL</option><option value="A">A</option><option value="B">B</option></select></div>
+                <div class="field"><label>Subject</label><input type="text" name="new_const_subject_code" value="ALL"></div>
+                <div class="field"><label>Rule Type</label><select name="new_const_rule_type">{% for rt in rule_types %}<option value="{{ rt }}">{{ rt }}</option>{% endfor %}</select></div>
+                <div class="field"><label>Allowed Days</label><input type="text" name="new_const_allowed_days" placeholder="MON;THU"></div>
+                <div class="field"><label>Time Range</label><input type="text" name="new_const_time_range" placeholder="14:00-16:00"></div>
+                <div class="field"><label>Strength</label><select name="new_const_strength"><option value="HARD">HARD</option><option value="SOFT">SOFT</option></select></div>
+                <div class="field"><label>Notes</label><input type="text" name="new_const_notes" placeholder="Notes"></div>
+                <div class="field"><button type="submit" name="action" value="add_const" class="nav-pill blue" style="width:100%;">+ Add Rule</button></div>
+            </div>
+
+            {% if ws.other_policy_rules %}
+            <h4 style="margin-top:18px; margin-bottom:8px; color:#0f4c75;">Admin Panel Policy Rules (Other Branches / Semesters)</h4>
+            <input type="hidden" name="other_count" value="{{ ws.other_policy_rules|length }}">
+            <div class="tbl-wrap">
+                <table class="edit-tbl">
+                    <thead>
+                        <tr><th>Rule ID</th><th>Scope</th><th>Subject</th><th>Rule Type</th><th>Allowed Days</th><th>Time Range</th><th>Strength</th><th>Notes</th><th>Active</th><th>Del</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for orule in ws.other_policy_rules %}
+                        <tr>
+                            <td>
+                                <input type="hidden" name="other_{{ forloop.counter0 }}_id" value="{{ orule.id|default:'' }}">
+                                <input type="hidden" name="other_{{ forloop.counter0 }}_branch" value="{{ orule.branch }}">
+                                <input type="hidden" name="other_{{ forloop.counter0 }}_semester" value="{{ orule.semester|default:'' }}">
+                                <input type="hidden" name="other_{{ forloop.counter0 }}_section" value="{{ orule.section }}">
+                                <input type="hidden" name="other_{{ forloop.counter0 }}_subject_code" value="{{ orule.subject_code }}">
+                                <input type="text" name="other_{{ forloop.counter0 }}_rule_id" value="{{ orule.rule_id }}">
+                            </td>
+                            <td><span class="ro-txt">{{ orule.branch }} S{{ orule.semester|default:"ALL" }} {{ orule.section }}</span></td>
+                            <td><span class="ro-txt">{{ orule.subject_code }}</span></td>
+                            <td><input type="text" name="other_{{ forloop.counter0 }}_rule_type" value="{{ orule.rule_type }}"></td>
+                            <td><input type="text" name="other_{{ forloop.counter0 }}_allowed_days" value="{{ orule.allowed_days }}"></td>
+                            <td><input type="text" name="other_{{ forloop.counter0 }}_time_range" value="{{ orule.time_range }}"></td>
+                            <td>
+                                <select name="other_{{ forloop.counter0 }}_strength">
+                                    <option value="HARD" {% if orule.strength == "HARD" %}selected{% endif %}>HARD</option>
+                                    <option value="SOFT" {% if orule.strength == "SOFT" %}selected{% endif %}>SOFT</option>
+                                </select>
+                            </td>
+                            <td><input type="text" name="other_{{ forloop.counter0 }}_notes" value="{{ orule.notes }}"></td>
+                            <td style="text-align:center;"><input type="checkbox" name="other_{{ forloop.counter0 }}_is_active" {% if orule.is_active %}checked{% endif %}></td>
+                            <td style="text-align:center;"><input type="checkbox" name="other_{{ forloop.counter0 }}_delete"></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="sticky-actions">
+            <button type="submit" name="action" value="save_preview" class="nav-pill amber" style="padding:13px 28px; font-size:0.95rem;">
+                Save Inline Edits &amp; Re-Validate
+            </button>
+            <button type="submit" name="action" value="submit_generate" class="nav-pill green" style="padding:13px 32px; font-size:0.95rem;">
+                Submit &amp; Generate Clash-Free Timetable
+            </button>
+            <button type="submit" name="action" value="reload_db" class="nav-pill blue" style="padding:13px 22px; font-size:0.9rem;" formnovalidate>
+                Reload From DB
+            </button>
+        </div>
+    </form>
+</div>
+</body>
+</html>

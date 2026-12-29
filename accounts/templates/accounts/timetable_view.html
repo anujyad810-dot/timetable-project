@@ -152,8 +152,10 @@
             {% endif %}
             <a href="{% url 'program_select' %}" class="secondary-btn">Change Department / Semester</a>
             {% if can_manage %}
-                <a href="{% url 'teacher_input' %}" class="secondary-btn">Edit Section Mappings</a>
+                <a href="{% url 'teacher_input' %}" class="secondary-btn">Teacher Input (Excel &amp; Edit)</a>
+                <a href="{% url 'teacher_preview' %}" class="secondary-btn">Preview &amp; Edit Inline</a>
                 <a href="{% url 'admin_panel' %}" class="secondary-btn">Admin Panel</a>
+                <a href="{% url 'teacher_logout' %}" class="secondary-btn" style="background:#c0392b;">Logout ({{ request.user.username }})</a>
             {% endif %}
         </div>
     </div>

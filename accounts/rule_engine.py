@@ -194,7 +194,8 @@ def compile_rules_for_entries(
     teacher_hard_blocks = defaultdict(dict)  # (teacher_id, day, s_idx) -> rule_label
 
     for rule in active_rules:
-        if rule.rule_type == "AUTO":
+        rtype = "PIN_DAYS" if (rule.rule_type or "").upper() == "PIN_DAY" else rule.rule_type
+        if rtype == "AUTO":
             continue
 
         try:
@@ -204,7 +205,7 @@ def compile_rules_for_entries(
             errors.append(f"Rule {rule.rule_code or rule.id}: {exc}")
             continue
 
-        if rule.rule_type == "BLOCK_TEACHER" and rule.teacher_id:
+        if rtype == "BLOCK_TEACHER" and rule.teacher_id:
             target_slots = r_slots if (r_slots or touches_lunch) else list(range(len(TEACHING_SLOTS)))
             for d in r_days:
                 for s in target_slots:
@@ -215,7 +216,7 @@ def compile_rules_for_entries(
             cr = compiled[entry.id]
 
             # Teacher-targeted rules match by teacher_id regardless of subject_code
-            if rule.rule_type in ("BLOCK_TEACHER", "TEACHER_TIME_PREFERENCE"):
+            if rtype in ("BLOCK_TEACHER", "TEACHER_TIME_PREFERENCE"):
                 if rule.teacher_id and entry.effective_teacher_id != rule.teacher_id:
                     continue
                 if not rule_matches_entry(rule, entry):
@@ -223,30 +224,30 @@ def compile_rules_for_entries(
             elif not rule_matches_entry(rule, entry):
                 continue
 
-            if rule.rule_type in ("PIN_DAYS", "PIN_TIME", "PIN_DAY_AND_TIME"):
+            if rtype in ("PIN_DAYS", "PIN_TIME", "PIN_DAY_AND_TIME"):
                 if rule.strength == "HARD":
-                    if rule.rule_type in ("PIN_DAYS", "PIN_DAY_AND_TIME"):
+                    if rtype in ("PIN_DAYS", "PIN_DAY_AND_TIME"):
                         day_set = set(parse_days_input(rule.allowed_days))
                         if day_set:
                             cr.allowed_days = day_set if cr.allowed_days is None else (cr.allowed_days & day_set)
-                    if rule.rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME") and r_slots:
+                    if rtype in ("PIN_TIME", "PIN_DAY_AND_TIME") and r_slots:
                         slot_set = set(r_slots)
                         cr.allowed_slots = slot_set if cr.allowed_slots is None else (cr.allowed_slots & slot_set)
-                    elif rule.rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME") and touches_lunch and not r_slots:
+                    elif rtype in ("PIN_TIME", "PIN_DAY_AND_TIME") and touches_lunch and not r_slots:
                         errors.append(
                             f"{entry.subject.short_code or entry.subject.code} ({entry.branch} Sem {entry.semester} Sec {entry.section}) "
                             f"cannot be pinned to {rule.time_range} because it falls inside Lunch Break (13:00–14:00)."
                         )
-                    cr.pin_rule_labels.append(rule.rule_code or rule.notes or rule.rule_type)
+                    cr.pin_rule_labels.append(rule.rule_code or rule.notes or rtype)
                 else:
-                    if rule.rule_type in ("PIN_DAYS", "PIN_DAY_AND_TIME"):
+                    if rtype in ("PIN_DAYS", "PIN_DAY_AND_TIME"):
                         for d in parse_days_input(rule.allowed_days):
                             cr.soft_preferred_days[d] = cr.soft_preferred_days.get(d, 0) + rule.penalty_weight
-                    if rule.rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME"):
+                    if rtype in ("PIN_TIME", "PIN_DAY_AND_TIME"):
                         for s in r_slots:
                             cr.soft_preferred_slots[s] = cr.soft_preferred_slots.get(s, 0) + rule.penalty_weight
 
-            elif rule.rule_type == "BLOCK_SLOTS":
+            elif rtype == "BLOCK_SLOTS":
                 for d in r_days:
                     for s in r_slots:
                         if rule.strength == "HARD":
@@ -254,7 +255,7 @@ def compile_rules_for_entries(
                         else:
                             cr.soft_blocked_pairs[(d, s)] = cr.soft_blocked_pairs.get((d, s), 0) + rule.penalty_weight
 
-            elif rule.rule_type == "BLOCK_TEACHER":
+            elif rtype == "BLOCK_TEACHER":
                 target_slots = r_slots if (r_slots or touches_lunch) else list(range(len(TEACHING_SLOTS)))
                 for d in r_days:
                     for s in target_slots:
@@ -263,11 +264,11 @@ def compile_rules_for_entries(
                         else:
                             cr.soft_blocked_pairs[(d, s)] = cr.soft_blocked_pairs.get((d, s), 0) + rule.penalty_weight
 
-            elif rule.rule_type == "TEACHER_TIME_PREFERENCE":
+            elif rtype == "TEACHER_TIME_PREFERENCE":
                 for s in r_slots:
                     cr.soft_preferred_slots[s] = cr.soft_preferred_slots.get(s, 0) + rule.penalty_weight
 
-            elif rule.rule_type == "MAX_PER_DAY" and rule.max_per_day:
+            elif rtype == "MAX_PER_DAY" and rule.max_per_day:
                 if rule.strength == "HARD":
                     cr.max_per_day_override = (
                         rule.max_per_day

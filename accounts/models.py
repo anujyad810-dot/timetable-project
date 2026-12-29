@@ -221,6 +221,14 @@ class ScheduleSettings(models.Model):
     )
     include_saturday = models.BooleanField(default=False)
     max_labs_per_day = models.PositiveIntegerField(default=1)
+    section_size = models.PositiveIntegerField(
+        default=60,
+        help_text="Default student strength per section for Theory classrooms.",
+    )
+    lab_batch_size = models.PositiveIntegerField(
+        default=35,
+        help_text="Default student batch strength for Laboratories.",
+    )
     nec_day_by_year = models.JSONField(
         default=default_nec_day_by_year,
         blank=True,
@@ -263,6 +271,14 @@ class BranchSemesterAssignment(models.Model):
         blank=True,
         help_text="Required for Theory/Lab/Project; optional for activity-based NEC.",
     )
+    teacher_sec_b = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="branch_sec_b_teachers",
+        help_text="Optional separate primary teacher for Section B (from 01_allocations.xlsx).",
+    )
     lab_instructor = models.ForeignKey(
         Teacher,
         on_delete=models.SET_NULL,
@@ -285,7 +301,12 @@ class BranchSemesterAssignment(models.Model):
         null=True,
         blank=True,
         related_name="branch_sec_b_assignments",
-        help_text="Optional classroom for Section B (Theory); leave blank for OR-Tools auto-assignment.",
+        help_text="Optional classroom/lab for Section B; leave blank for OR-Tools auto-assignment.",
+    )
+    section_scope = models.CharField(
+        max_length=10,
+        choices=[("ALL", "Both Sections (A & B)"), ("A", "Section A Only"), ("B", "Section B Only")],
+        default="ALL",
     )
     weekly_hours = models.PositiveIntegerField(
         null=True,
@@ -347,6 +368,7 @@ class TimetableEntry(models.Model):
         blank=True,
         help_text="Weekly hours override; defaults to Subject.weekly_lectures.",
     )
+    paired_section_sync = models.BooleanField(default=True)
 
     day = models.CharField(max_length=20, null=True, blank=True)
     time_slot = models.CharField(max_length=50, null=True, blank=True)
