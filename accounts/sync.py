@@ -21,7 +21,7 @@ def backfill_legacy_assignments() -> int:
     }
 
     legacy_by_bs = defaultdict(list)
-    for entry in TimetableEntry.objects.select_related("subject", "teacher", "lab_instructor", "room"):
+    for entry in TimetableEntry.objects.filter(batch="ALL").select_related("subject", "teacher", "lab_instructor", "room"):
         if (entry.branch, entry.semester, entry.subject_id) not in existing_bsa:
             legacy_by_bs[(entry.branch, entry.semester, entry.subject_id)].append(entry)
 
@@ -56,9 +56,13 @@ def backfill_legacy_assignments() -> int:
     if promoted:
         sync_branch_semester_to_sections()
 
-    # Clean up any stale unpaired ScheduleSlots left over from pre-sync runs
+    # Clean up any stale unpaired ScheduleSlots left over from pre-sync runs (only for paired whole-section labs)
     slots_by_bs = defaultdict(set)
-    for sl in ScheduleSlot.objects.select_related("requirement").filter(requirement__subject__type="LAB"):
+    for sl in ScheduleSlot.objects.select_related("requirement").filter(
+        requirement__subject__type="LAB",
+        requirement__batch="ALL",
+        requirement__paired_section_sync=True,
+    ):
         slots_by_bs[(sl.requirement.branch, sl.requirement.semester)].add(sl.requirement.section)
     for (br, sem), secs in slots_by_bs.items():
         if secs != {"A", "B"}:

@@ -35,6 +35,12 @@ class Teacher(models.Model):
         help_text="Optional employee/import code such as T01, T02.",
     )
     name = models.CharField(max_length=120)
+    initials = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        help_text="Short faculty initials for compact lab cells (e.g. YR, LA, MSP, RKG).",
+    )
     designation = models.CharField(max_length=100, null=True, blank=True)
     department = models.CharField(max_length=100, null=True, blank=True)
     email = models.EmailField(max_length=120, null=True, blank=True)
@@ -45,6 +51,16 @@ class Teacher(models.Model):
     class Meta:
         db_table = "teacher"
         ordering = ["department", "name"]
+
+    @property
+    def display_initials(self) -> str:
+        if self.initials:
+            return self.initials.strip().upper()
+        parts = [
+            p for p in self.name.replace(".", " ").split()
+            if p.lower() not in ("dr", "prof", "mr", "ms", "mrs", "er")
+        ]
+        return "".join(p[0].upper() for p in parts[:3]) or self.name[:3].upper()
 
     def __str__(self):
         prefix = f"[{self.teacher_code}] " if self.teacher_code else ""
@@ -229,6 +245,10 @@ class ScheduleSettings(models.Model):
         default=35,
         help_text="Default student batch strength for Laboratories.",
     )
+    batches_per_section = models.PositiveIntegerField(
+        default=4,
+        help_text="Number of sub-batches per section for lab rotation (default 4 -> 8 batches total: B1-B4 in Sec A, B5-B8 in Sec B).",
+    )
     nec_day_by_year = models.JSONField(
         default=default_nec_day_by_year,
         blank=True,
@@ -337,6 +357,14 @@ class TimetableEntry(models.Model):
         ("ALL", "All"),
         ("A", "Batch A"),
         ("B", "Batch B"),
+        ("B1", "Batch B1"),
+        ("B2", "Batch B2"),
+        ("B3", "Batch B3"),
+        ("B4", "Batch B4"),
+        ("B5", "Batch B5"),
+        ("B6", "Batch B6"),
+        ("B7", "Batch B7"),
+        ("B8", "Batch B8"),
     ]
 
     subject = models.ForeignKey(Subject, on_delete=models.CASCADE)

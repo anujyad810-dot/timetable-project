@@ -1026,4 +1026,108 @@ class TimetableSystemTestCase(TestCase):
         self.assertFalse(inact_res.success)
         self.assertTrue(any("inactive" in d.lower() for d in inact_res.diagnostics))
 
+    def test_eight_batch_alternating_lab_rotation_and_leftover_assignment(self):
+        seed_all(reset=True, include_mappings=False)
+        from accounts.batch_rotation import apply_and_solve_batch_rotation
+
+        # Assign CSE Sem 1 (has 3 LAB subjects + Theory + NEC) and rotate across 8 batches (B1..B4 & B5..B8)
+        cse = Branch.objects.get(name="CSE")
+        ts = list(Teacher.objects.filter(department="CSE").order_by("teacher_code"))
+        for idx, subj in enumerate(Subject.objects.filter(branch=cse, semester_id=1).exclude(is_nec=True)):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE",
+                semester=1,
+                subject=subj,
+                teacher=ts[idx % len(ts)],
+                weekly_hours=subj.weekly_lectures,
+            )
+        # Add NEC (activity-based)
+        nec_subj = Subject.objects.get(branch=cse, semester_id=1, is_nec=True)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=1, subject=nec_subj, teacher=None, weekly_hours=1)
+
+        res = apply_and_solve_batch_rotation(branch="CSE", semester=1, batches_per_section=4)
+        self.assertTrue(res.success, msg=f"{res.message} | {res.diagnostics}")
+        self.assertEqual(res.audit["total_clashes"], 0)
+        # 4 batches vs 3 labs -> explicit leftover assignment must be reported (0 dropped batches)
+        self.assertTrue(res.leftover_notes, msg="Expected explicit leftover assignment notes for 4 batches vs 3 labs.")
+
+        # Verify all 8 batches (B1-B4 in Sec A, B5-B8 in Sec B) have scheduled slots and rotated all 3 labs
+        lab_ids = set(Subject.objects.filter(branch=cse, semester_id=1, type="LAB").values_list("id", flat=True))
+        for sec, expected_batches in (("A", ["B1", "B2", "B3", "B4"]), ("B", ["B5", "B6", "B7", "B8"])):
+            for b in expected_batches:
+                b_subjs = set(
+                    ScheduleSlot.objects.filter(
+                        requirement__branch="CSE", requirement__semester=1, requirement__section=sec, requirement__batch=b
+                    ).values_list("requirement__subject_id", flat=True)
+                )
+                self.assertTrue(lab_ids.issubset(b_subjs), msg=f"Batch {b} missed labs: {lab_ids - b_subjs}")
+
+        # Verify compact cell format in timetable_view shows batch ID + subject + initials + room
+        client = Client()
+        client.get(reverse("select_role", args=["student"]))
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": "1", "section": "A"})
+        resp = client.get(reverse("timetable_view"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "B1,")
+        self.assertContains(resp, "B4,")
+
+    def test_batch_rotation_flags_room_faculty_and_batch_clashes(self):
+        seed_all(reset=True, include_mappings=False)
+        from accounts.batch_rotation import validate_batch_rotation_schedule
+
+        cse = Branch.objects.get(name="CSE")
+        lab1 = Subject.objects.get(branch=cse, semester_id=1, code="15261106")
+        lab2 = Subject.objects.get(branch=cse, semester_id=1, code="15261107")
+        t1 = Teacher.objects.get(teacher_code="T12")
+        rm1 = Room.objects.get(room_name="PL1-LAB")
+        rm2 = Room.objects.get(room_name="PL2-LAB")
+
+        # Create deliberate room clash (B1 & B2 both in PL1-LAB), faculty clash (t1 in both), and missing B3/B4
+        e1 = TimetableEntry.objects.create(branch="CSE", semester=1, section="A", subject=lab1, teacher=t1, room=rm1, batch="B1", weekly_hours=2)
+        e2 = TimetableEntry.objects.create(branch="CSE", semester=1, section="A", subject=lab2, teacher=t1, room=rm1, batch="B2", weekly_hours=2)
+        # Also create batch clash for B1 in two rooms at once
+        e1_dup = TimetableEntry.objects.create(branch="CSE", semester=1, section="A", subject=lab2, teacher=t1, room=rm2, batch="B1", weekly_hours=2)
+
+        ScheduleSlot.objects.create(requirement=e1, assigned_room=rm1, day="Monday", time_slot=TEACHING_SLOTS[3])
+        ScheduleSlot.objects.create(requirement=e2, assigned_room=rm1, day="Monday", time_slot=TEACHING_SLOTS[3])
+        ScheduleSlot.objects.create(requirement=e1_dup, assigned_room=rm2, day="Monday", time_slot=TEACHING_SLOTS[3])
+
+        audit = audit_schedule()
+        self.assertFalse(audit["is_valid"])
+        self.assertTrue(audit["room_clashes"])
+        self.assertTrue(audit["teacher_clashes"])
+        self.assertTrue(any("B1" in c for c in audit["section_clashes"]))
+
+        rot_errs = validate_batch_rotation_schedule(
+            branch="CSE", semester=1, expected_batches_by_sec={"A": ["B1", "B2", "B3", "B4"]}, expected_lab_subject_ids={lab1.id, lab2.id}
+        )
+        joined = "\n".join(rot_errs)
+        self.assertIn("Batch Rotation Room Clash", joined)
+        self.assertIn("Batch Rotation Faculty Clash", joined)
+        self.assertIn("Unplaced batch(es)", joined)
+
+    def test_batch_rotation_endpoint_on_teacher_input(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        ts = list(Teacher.objects.filter(department="CSE").order_by("teacher_code"))
+        for idx, subj in enumerate(Subject.objects.filter(branch=cse, semester_id=1, type="LAB")):
+            BranchSemesterAssignment.objects.create(branch="CSE", semester=1, subject=subj, teacher=ts[idx], weekly_hours=2)
+
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        client.get(reverse("select_role", args=["teacher"]))
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": "1"})
+
+        resp = client.post(
+            reverse("teacher_input"),
+            {"action": "generate_batch_rotation", "batches_per_section": "4"},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "8 batches")
+        self.assertContains(resp, "0 clashes")
+        self.assertContains(resp, "Active Rotation Schedule")
+
+
 

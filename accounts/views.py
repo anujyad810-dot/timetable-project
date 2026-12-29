@@ -13,6 +13,7 @@ from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
+from .batch_rotation import apply_and_solve_batch_rotation
 from .importer import (
     build_error_report_xlsx,
     build_preview_workspace_from_db,
@@ -197,6 +198,35 @@ def program_select(request):
     )
 
 
+def _format_slot_entry(item, pdf_mode: bool = False) -> str:
+    req = item.requirement
+    rm = item.room_obj
+    room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
+    short_lbl = req.subject.short_code or req.subject.code
+
+    # Compact comma format for sub-batches (B1..B8):
+    # e.g. "B1, CP-15261106, YR+LA, PL1-LAB"
+    if req.batch and req.batch != "ALL":
+        t_parts = []
+        if req.teacher:
+            t_parts.append(req.teacher.display_initials)
+        if req.lab_instructor and req.lab_instructor_id != req.teacher_id:
+            t_parts.append(req.lab_instructor.display_initials)
+        fac_init = "+".join(t_parts) if t_parts else "TBA"
+        subj_part = (
+            f"{short_lbl}-{req.subject.code}"
+            if (req.subject.code and req.subject.code not in short_lbl)
+            else short_lbl
+        )
+        line = f"{req.batch}, {subj_part}, {fac_init}, {room_name}"
+        return f"<b>{line}</b>" if pdf_mode else line
+
+    teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
+    if pdf_mode:
+        return f"<b>{req.subject.name}</b> ({short_lbl})<br/>{teacher_line}<br/>({room_name})"
+    return f"{req.subject.name} ({short_lbl})\n{teacher_line}\n({room_name})"
+
+
 def _build_timetable_grid(branch: str, semester: int, section: str):
     days = get_active_days()
     time_slots = list(DISPLAY_SLOTS)
@@ -232,16 +262,12 @@ def _build_timetable_grid(branch: str, semester: int, section: str):
         has_lab = False
         has_proj = False
         has_nec = False
+        has_batch = False
         for item in items:
             req = item.requirement
-            rm = item.room_obj
-            room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
-            batch_tag = f" [Batch {req.batch}]" if req.batch != "ALL" else ""
-            short_lbl = req.subject.short_code or req.subject.code
-            teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
-            lines.append(
-                f"{req.subject.name} ({short_lbl}){batch_tag}\n{teacher_line}\n({room_name})"
-            )
+            if req.batch and req.batch != "ALL":
+                has_batch = True
+            lines.append(_format_slot_entry(item, pdf_mode=False))
             if req.is_nec_entry:
                 has_nec = True
             elif req.subject.type == "LAB":
@@ -254,9 +280,10 @@ def _build_timetable_grid(branch: str, semester: int, section: str):
             if has_nec
             else ("LAB" if has_lab else ("PROJECT" if has_proj else "THEORY"))
         )
+        sep = "\n" if has_batch else "\n---\n"
         timetable[day][slot] = {
             "type": card_type,
-            "text": "\n---\n".join(lines),
+            "text": sep.join(lines),
         }
 
     return {
@@ -476,6 +503,42 @@ def teacher_input(request):
             messages.error(request, res.message)
             return redirect("teacher_input")
 
+        elif action == "generate_batch_rotation":
+            n_per_sec = max(1, min(4, int(request.POST.get("batches_per_section") or 4)))
+            cfg = ScheduleSettings.get_solo()
+            cfg.batches_per_section = n_per_sec
+            cfg.save()
+            rot_res = apply_and_solve_batch_rotation(
+                branch=branch, semester=semester, batches_per_section=n_per_sec
+            )
+            if rot_res.success:
+                request.session["batch_rotation_report"] = {
+                    "branch": branch,
+                    "semester": semester,
+                    "leftover_notes": rot_res.leftover_notes,
+                    "rounds": [
+                        {
+                            "section": r["section"],
+                            "round_num": r["round_num"],
+                            "day": r.get("day", ""),
+                            "time_slot": r.get("time_slot", ""),
+                            "assignments": [
+                                f"{a['batch']}: {a['subject'].short_code or a['subject'].code} ({a['room'].room_name}, {a['teacher'].display_initials if a['teacher'] else 'TBA'})"
+                                for a in r["assignments"]
+                            ],
+                        }
+                        for r in rot_res.rotation_rounds
+                    ],
+                }
+                messages.success(request, rot_res.message)
+                for note in rot_res.leftover_notes:
+                    messages.success(request, note)
+            else:
+                messages.error(request, rot_res.message)
+                for diag in rot_res.diagnostics:
+                    messages.error(request, diag)
+            return redirect("teacher_input")
+
     entries = (
         BranchSemesterAssignment.objects.filter(semester=semester, branch=branch)
         .select_related("subject", "teacher", "teacher_sec_b", "lab_instructor", "room", "room_sec_b")
@@ -484,6 +547,9 @@ def teacher_input(request):
 
     tt_a = _build_timetable_grid(branch, semester, "A")
     tt_b = _build_timetable_grid(branch, semester, "B")
+    rot_report = request.session.get("batch_rotation_report")
+    if rot_report and (rot_report.get("branch") != branch or int(rot_report.get("semester", 0)) != semester):
+        rot_report = None
 
     return render(
         request,
@@ -497,6 +563,7 @@ def teacher_input(request):
             "branch": branch,
             "program": program,
             "upload_errors": upload_errors,
+            "batch_rotation_report": rot_report,
             "schedule_settings": ScheduleSettings.get_solo(),
             "tt_a": tt_a,
             "tt_b": tt_b,
@@ -945,9 +1012,10 @@ def download_timetable_pdf(request):
             "requirement",
             "requirement__subject",
             "requirement__teacher",
+            "requirement__lab_instructor",
             "requirement__room",
             "assigned_room",
-        )
+        ).order_by("requirement__batch")
     )
     by_cell = defaultdict(list)
     for d in drafts:
@@ -962,17 +1030,10 @@ def download_timetable_pdf(request):
 
             items = by_cell.get((day, slot), [])
             if items:
-                parts = []
-                for item in items:
-                    req = item.requirement
-                    rm = item.room_obj
-                    room_name = rm.room_name if rm else ("Activity Hall" if req.is_nec_entry else "TBA")
-                    short_lbl = req.subject.short_code or req.subject.code
-                    teacher_line = req.effective_teacher.name if req.effective_teacher else "Activity Based"
-                    parts.append(
-                        f"<b>{req.subject.name}</b> ({short_lbl})<br/>{teacher_line}<br/>({room_name})"
-                    )
-                row.append(Paragraph("<br/>---<br/>".join(parts), cell_style))
+                has_batch = any(it.requirement.batch and it.requirement.batch != "ALL" for it in items)
+                parts = [_format_slot_entry(item, pdf_mode=True) for item in items]
+                sep = "<br/>" if has_batch else "<br/>---<br/>"
+                row.append(Paragraph(sep.join(parts), cell_style))
             else:
                 row.append(Paragraph("Free", cell_style))
         data.append(row)
@@ -1048,6 +1109,9 @@ def admin_panel(request):
             )
             settings_obj.lab_batch_size = max(
                 1, int(request.POST.get("lab_batch_size") or settings_obj.lab_batch_size or 35)
+            )
+            settings_obj.batches_per_section = max(
+                1, min(4, int(request.POST.get("batches_per_section") or settings_obj.batches_per_section or 4))
             )
             settings_obj.nec_day_by_year = {str(k): v for k, v in nec_map.items()}
             settings_obj.nec_time_slot = nec_slot

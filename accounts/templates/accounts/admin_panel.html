@@ -154,6 +154,10 @@
                         <input type="number" name="lab_batch_size" min="1" value="{{ settings_obj.lab_batch_size }}" required>
                     </div>
                     <div class="field">
+                        <label>Batches / Section (Rotation)</label>
+                        <input type="number" name="batches_per_section" min="1" max="4" value="{{ settings_obj.batches_per_section }}" required>
+                    </div>
+                    <div class="field">
                         <label>NEC Fixed Time Slot</label>
                         <select name="nec_time_slot">
                             {% for ts in teaching_slots %}

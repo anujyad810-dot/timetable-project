@@ -556,6 +556,12 @@ def audit_schedule(
     paired_lab_violations = []
     rule_violations = []
 
+    sub_batches_by_sec = defaultdict(set)
+    for slot in slots:
+        req = slot.requirement
+        if req.batch and req.batch != "ALL":
+            sub_batches_by_sec[(req.branch, req.semester, req.section)].add(req.batch)
+
     for slot in slots:
         req = slot.requirement
         seen_reqs[req.id] = req
@@ -595,14 +601,12 @@ def audit_schedule(
             room_type_violations.append(f"Missing room assignment for {req} on {day} {ts}")
 
         sec_key = (req.branch, req.semester, req.section)
-        if req.batch in ("ALL", "A"):
-            by_section[(sec_key, "A", day, ts)].append(slot)
+        sec_subs = sorted(sub_batches_by_sec.get(sec_key) or {"A"})
+        target_batches = sec_subs if req.batch == "ALL" else [req.batch]
+        for sb in target_batches:
+            by_section[(sec_key, sb, day, ts)].append(slot)
             if ts in TEACHING_SLOTS:
-                section_day_busy[(sec_key, "A", day)].add(TEACHING_SLOTS.index(ts))
-        if req.batch in ("ALL", "B"):
-            by_section[(sec_key, "B", day, ts)].append(slot)
-            if ts in TEACHING_SLOTS:
-                section_day_busy[(sec_key, "B", day)].add(TEACHING_SLOTS.index(ts))
+                section_day_busy[(sec_key, sb, day)].add(TEACHING_SLOTS.index(ts))
 
         if req.is_nec_entry:
             nec_slots_by_year[yr].append(slot)
@@ -615,10 +619,8 @@ def audit_schedule(
             )
 
         if req.subject.type == "LAB" and ts in TEACHING_SLOTS:
-            if req.batch in ("ALL", "A"):
-                section_day_labs[(sec_key, "A", day)].add(req.id)
-            if req.batch in ("ALL", "B"):
-                section_day_labs[(sec_key, "B", day)].add(req.id)
+            for sb in target_batches:
+                section_day_labs[(sec_key, sb, day)].add(req.id)
             if req.batch == "ALL" and req.paired_section_sync:
                 paired_lab_map[(req.branch, req.semester, req.section, day, ts)].append(slot)
                 paired_lab_subjects[(req.branch, req.semester, req.section)].add(req.subject_id)
@@ -1117,11 +1119,23 @@ def solve_global_timetable(
     # so the block stays within a single room pool (THEORY or LAB) across both consecutive hours.
     y_pool_choice = {}  # (entry_id, d_idx, p_idx) -> (var_th, var_lb)
 
+    # Discover sub-batches per section (supports whole-section 'ALL', legacy 'A'/'B', and 8-batch 'B1'..'B8')
+    sub_batches_for_sec = defaultdict(set)
+    for e in entries:
+        if e.batch and e.batch != "ALL":
+            sub_batches_for_sec[(e.branch, e.semester, e.section)].add(e.batch)
+    active_sections = sorted({(e.branch, e.semester, e.section) for e in entries})
+    section_sub_batches = {
+        sec_key: sorted(sub_batches_for_sec.get(sec_key) or {"A"})
+        for sec_key in active_sections
+    }
+
     for entry in entries:
         eff_teacher = entry.effective_teacher
         eff_tid = eff_teacher.id if eff_teacher else None
         t_blocked = _teacher_unavailable_set(eff_teacher) if eff_teacher else set()
         sec_key = (entry.branch, entry.semester, entry.section)
+        entry_target_batches = section_sub_batches[sec_key] if entry.batch == "ALL" else [entry.batch]
         yr = get_year_for_semester(entry.semester)
         yr_nec_d_idx = nec_day_idx_by_year.get(yr)
         hours = entry.effective_hours
@@ -1163,10 +1177,8 @@ def solve_global_timetable(
                 teacher_day_occ[(eff_tid, d_idx)].append(var)
             if pinned:
                 pinned_room_occ[(pinned.id, d_idx, s_idx)].append(var)
-            if entry.batch in ("ALL", "A"):
-                sec_batch_occ[(sec_key, "A", d_idx, s_idx)].append(var)
-            if entry.batch in ("ALL", "B"):
-                sec_batch_occ[(sec_key, "B", d_idx, s_idx)].append(var)
+            for sb in entry_target_batches:
+                sec_batch_occ[(sec_key, sb, d_idx, s_idx)].append(var)
 
             if entry.subject.type == "THEORY" or (pinned and pinned.room_type == "THEORY"):
                 theory_pool_occ[(d_idx, s_idx)].append(var)
@@ -1229,10 +1241,8 @@ def solve_global_timetable(
                         teacher_day_occ[(eff_tid, d_idx)].append(var)
                         if pinned:
                             pinned_room_occ[(pinned.id, d_idx, s_occ)].append(var)
-                        if entry.batch in ("ALL", "A"):
-                            sec_batch_occ[(sec_key, "A", d_idx, s_occ)].append(var)
-                        if entry.batch in ("ALL", "B"):
-                            sec_batch_occ[(sec_key, "B", d_idx, s_occ)].append(var)
+                        for sb in entry_target_batches:
+                            sec_batch_occ[(sec_key, sb, d_idx, s_occ)].append(var)
                         if is_lab_entry or (pinned and pinned.can_host_lab and not pinned.can_host_theory):
                             lab_pool_occ[(d_idx, s_occ)].append(var)
                         elif pinned and pinned.can_host_theory and not pinned.can_host_lab:
@@ -1243,10 +1253,8 @@ def solve_global_timetable(
                         total_pool_occ[(d_idx, s_occ)].append(var)
 
                     if is_lab_entry:
-                        if entry.batch in ("ALL", "A"):
-                            sec_day_labs[(sec_key, "A", d_idx)].append(var)
-                        if entry.batch in ("ALL", "B"):
-                            sec_day_labs[(sec_key, "B", d_idx)].append(var)
+                        for sb in entry_target_batches:
+                            sec_day_labs[(sec_key, sb, d_idx)].append(var)
 
                     soft_score = (
                         SLOT_WEIGHTS.get(p_idx, 0)
@@ -1305,10 +1313,8 @@ def solve_global_timetable(
                     teacher_day_occ[(eff_tid, d_idx)].append(var)
                     if pinned:
                         pinned_room_occ[(pinned.id, d_idx, s_idx)].append(var)
-                    if entry.batch in ("ALL", "A"):
-                        sec_batch_occ[(sec_key, "A", d_idx, s_idx)].append(var)
-                    if entry.batch in ("ALL", "B"):
-                        sec_batch_occ[(sec_key, "B", d_idx, s_idx)].append(var)
+                    for sb in entry_target_batches:
+                        sec_batch_occ[(sec_key, sb, d_idx, s_idx)].append(var)
 
                     if entry.subject.type == "THEORY":
                         sec_theory_occ[(sec_key, d_idx, s_idx)].append(var)
@@ -1355,18 +1361,17 @@ def solve_global_timetable(
         if len(occ_list) > 1:
             model.Add(sum(occ_list) <= 1)
 
-    # HARD CONSTRAINT: Max Labs Per Day Per Section
-    # Default is 1 lab/day; if a section has >5 labs in a 5-day week (e.g. 6+ labs),
+    # HARD CONSTRAINT: Max Labs Per Day Per Section / Batch
+    # Default is 1 lab/day; if a section/batch has >5 labs in a 5-day week (e.g. 6+ labs),
     # automatically scale daily cap to ceil(total_labs / num_days) and minimize days with >1 lab.
     sec_total_lab_sessions = defaultdict(int)
     for e in entries:
         if e.subject.type == "LAB" and e.effective_hours > 0:
             sec_key = (e.branch, e.semester, e.section)
             sessions = max(1, e.effective_hours // 2)
-            if e.batch in ("ALL", "A"):
-                sec_total_lab_sessions[(sec_key, "A")] += sessions
-            if e.batch in ("ALL", "B"):
-                sec_total_lab_sessions[(sec_key, "B")] += sessions
+            t_batches = section_sub_batches[sec_key] if e.batch == "ALL" else [e.batch]
+            for sb in t_batches:
+                sec_total_lab_sessions[(sec_key, sb)] += sessions
 
     for (sec_key, sub_batch, d_idx), lab_list in sec_day_labs.items():
         total_labs = sec_total_lab_sessions[(sec_key, sub_batch)]
@@ -1424,17 +1429,8 @@ def solve_global_timetable(
                     model.Add(sum(day_block_vars) <= 1)
 
     # HARD CONSTRAINT: Zero Mid-Day Student Gaps (Contiguous Daily Schedule)
-    active_sections = sorted({(e.branch, e.semester, e.section) for e in entries})
-    section_uses_split = {
-        sec_key: any(
-            (e.branch, e.semester, e.section) == sec_key and e.batch != "ALL"
-            for e in entries
-        )
-        for sec_key in active_sections
-    }
-
     for sec_key in active_sections:
-        sub_batches = ("A", "B") if section_uses_split[sec_key] else ("A",)
+        sub_batches = section_sub_batches[sec_key]
         for sub_batch in sub_batches:
             for d_idx in range(num_days):
                 is_busy = []

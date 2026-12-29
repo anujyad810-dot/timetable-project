@@ -192,6 +192,55 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
             </form>
         </div>
 
+        <!-- Step 2b: 8-Batch Alternating Lab Rotation -->
+        <div class="workflow-card">
+            <h3>8-Batch Alternating Lab Rotation (B1–B4 Sec A, B5–B8 Sec B)</h3>
+            <p class="workflow-sub">
+                Splits Section A (40 students) and Section B (40 students) into sub-batches (default 4 per section = <strong>8 batches total</strong>) so each batch rotates through all lab rooms alternately in turn with 0 room/faculty/batch clashes. Uneven lab counts place leftover batches explicitly in spare rooms.
+            </p>
+            <form method="post" style="display:flex; flex-wrap:wrap; gap:12px; align-items:end;">
+                {% csrf_token %}
+                <div style="min-width:200px;">
+                    <label style="display:block; font-size:0.8rem; color:#dbeafe; margin-bottom:5px;">Batches Per Section (Total = 2 &times; N)</label>
+                    <select name="batches_per_section">
+                        <option value="4" {% if schedule_settings.batches_per_section == 4 %}selected{% endif %}>4 per section (8 Batches: B1–B4 &amp; B5–B8)</option>
+                        <option value="3" {% if schedule_settings.batches_per_section == 3 %}selected{% endif %}>3 per section (6 Batches: B1–B3 &amp; B4–B6)</option>
+                        <option value="2" {% if schedule_settings.batches_per_section == 2 %}selected{% endif %}>2 per section (4 Batches: B1–B2 &amp; B3–B4)</option>
+                    </select>
+                </div>
+                <button type="submit" name="action" value="generate_batch_rotation" class="btn generate-btn" formnovalidate>
+                    Generate 8-Batch Alternating Lab Rotation
+                </button>
+            </form>
+
+            {% if batch_rotation_report %}
+            <div style="margin-top:16px; background:rgba(15, 76, 117, 0.55); border:1px solid rgba(255,255,255,0.22); border-radius:12px; padding:14px;">
+                <h4 style="color:#a1c9ed; margin-bottom:8px;">Active Rotation Schedule ({{ batch_rotation_report.branch }} Sem {{ batch_rotation_report.semester }})</h4>
+                {% if batch_rotation_report.leftover_notes %}
+                <div style="background:rgba(217, 119, 6, 0.35); border-left:4px solid #f59e0b; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem;">
+                    <strong>Explicit Leftover Assignments:</strong>
+                    {% for note in batch_rotation_report.leftover_notes %}<div>&bull; {{ note }}</div>{% endfor %}
+                </div>
+                {% endif %}
+                <div class="table-wrapper">
+                    <table class="tt-table">
+                        <thead><tr><th>Section</th><th>Round</th><th>Day &amp; Slot</th><th>Batch-to-Lab Assignments</th></tr></thead>
+                        <tbody>
+                            {% for r in batch_rotation_report.rounds %}
+                            <tr>
+                                <td><strong>Sec {{ r.section }}</strong></td>
+                                <td>Round {{ r.round_num }}</td>
+                                <td>{{ r.day }}<br><small>{{ r.time_slot }}</small></td>
+                                <td style="text-align:left;">{% for item in r.assignments %}<div>{{ item }}</div>{% endfor %}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+
         <!-- Visible Generated Timetable right on Input Page -->
         <div class="tt-section">
             <h3>
