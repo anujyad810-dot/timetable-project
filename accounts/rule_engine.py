@@ -99,7 +99,7 @@ def parse_time_range_to_slot_indices(raw: str) -> Tuple[List[int], bool]:
         return [TEACHING_SLOTS.index(txt)], False
 
     m = re.match(
-        r"^\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*[-–to]+\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*$",
+        r"^\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*(?:[-–]+|\bto\b)\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*$",
         txt,
         re.IGNORECASE,
     )
@@ -217,7 +217,7 @@ def compile_rules_for_entries(
 
             # Teacher-targeted rules match by teacher_id regardless of subject_code
             if rtype in ("BLOCK_TEACHER", "TEACHER_TIME_PREFERENCE"):
-                if rule.teacher_id and entry.effective_teacher_id != rule.teacher_id:
+                if rule.teacher_id and rule.teacher_id not in entry.teacher_id_set:
                     continue
                 if not rule_matches_entry(rule, entry):
                     continue
@@ -306,10 +306,12 @@ def compile_rules_for_entries(
             reasons = []
             for d in eff_days:
                 for s in eff_slots:
-                    if (d, s) in cr.hard_blocked_pairs and entry.effective_teacher_id:
-                        blk = teacher_hard_blocks.get((entry.effective_teacher_id, d, s))
-                        if blk:
-                            reasons.append(f"{SHORT_DAY_MAP.get(d, d)} {TEACHING_SLOTS[s]} blocked for {t_name} ({blk})")
+                    if (d, s) in cr.hard_blocked_pairs and entry.teacher_id_set:
+                        for tid_chk in entry.teacher_id_set:
+                            blk = teacher_hard_blocks.get((tid_chk, d, s))
+                            if blk:
+                                reasons.append(f"{SHORT_DAY_MAP.get(d, d)} {TEACHING_SLOTS[s]} blocked for {t_name} ({blk})")
+                                break
             reason_txt = f" ({'; '.join(reasons[:2])})" if reasons else ""
             errors.append(
                 f"{subj_lbl} ({entry.branch} Sem {entry.semester} Sec {entry.section}) requires {entry.effective_hours} hrs/week, "

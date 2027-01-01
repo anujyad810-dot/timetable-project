@@ -77,6 +77,8 @@ table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.ed
         {% endfor %}
     {% endif %}
 
+    {% include 'accounts/_ai_advisor_panel.html' %}
+
     {% if validation_errors %}
     <div class="alert-msg error">
         <strong>Validation Errors (Nothing saved to DB):</strong>
@@ -133,7 +135,7 @@ table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.ed
                     <thead>
                         <tr>
                             <th>Sec</th><th>Subj Code</th><th>Subject Name</th><th>Type</th>
-                            <th>Teacher ID (Match Key)</th><th>Teacher Name (Display)</th>
+                            <th>Teacher ID (Match Key)</th><th>Teacher Name (Display)</th>{% if allow_second_lab_teacher %}<th>2nd Lab Teacher (Both Sec A &amp; B)</th>{% endif %}
                             <th>Weekly Slots</th><th>Is Lab</th><th>Dur</th><th>Pref Room</th><th>Paired Sync</th><th>Del</th>
                         </tr>
                     </thead>
@@ -166,6 +168,20 @@ table.edit-tbl input[type="text"], table.edit-tbl input[type="number"], table.ed
                                 <span class="ro-txt">{{ a.teacher_name|default:"—" }}</span>
                                 <input type="hidden" name="alloc_{{ forloop.counter0 }}_teacher_name" value="{{ a.teacher_name }}">
                             </td>
+                            {% if allow_second_lab_teacher %}
+                            <td>
+                                {% if a.is_lab %}
+                                    <select name="alloc_{{ forloop.counter0 }}_second_teacher_id">
+                                        <option value="">None (1 Teacher)</option>
+                                        {% for t in teachers %}
+                                            <option value="{{ t.teacher_code }}" {% if a.second_teacher_id == t.teacher_code %}selected{% endif %}>{{ t.teacher_code }} &mdash; {{ t.name }}</option>
+                                        {% endfor %}
+                                    </select>
+                                {% else %}
+                                    <span class="ro-txt">&mdash;</span>
+                                {% endif %}
+                            </td>
+                            {% endif %}
                             <td><input type="number" name="alloc_{{ forloop.counter0 }}_weekly_slots" min="1" max="8" value="{{ a.weekly_slots }}"></td>
                             <td>
                                 <select name="alloc_{{ forloop.counter0 }}_is_lab">

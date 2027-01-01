@@ -31,6 +31,7 @@ from accounts.solver import (
     ScheduleValidationError,
     audit_schedule,
     solve_global_timetable,
+    solve_with_smart_fallback,
 )
 from accounts.sync import sync_branch_semester_to_sections
 from seed_data import seed_all
@@ -44,7 +45,11 @@ class TimetableSystemTestCase(TestCase):
         self.assertEqual(Room.objects.filter(room_type="LAB").count(), 7)
         self.assertEqual(Teacher.objects.filter(department="CSD").count(), 11)
         self.assertEqual(Teacher.objects.filter(department="CSE").count(), 15)
-        self.assertEqual(Subject.objects.count(), 96)
+        self.assertEqual(Subject.objects.filter(semester_id__in=(1, 3, 5, 7)).count(), 96)
+        self.assertEqual(Subject.objects.filter(branch__name="CSE", semester_id=2).count(), 13)
+        self.assertEqual(Subject.objects.filter(branch__name="CSE", semester_id=4).count(), 13)
+        self.assertEqual(Subject.objects.filter(branch__name="CSE", semester_id=6).count(), 9)
+        self.assertEqual(Subject.objects.count(), 131)
         self.assertEqual(TimetableEntry.objects.count(), 0)
         self.assertEqual(ScheduleSlot.objects.count(), 0)
 
@@ -1335,6 +1340,718 @@ class TimetableSystemTestCase(TestCase):
         self.assertFalse(Room.objects.filter(id=it_room.id).exists())
         client.post(reverse("admin_branch_delete", args=[it_branch.id]), follow=True)
         self.assertFalse(Branch.objects.filter(id=it_branch.id).exists())
+
+    def test_even_semesters_seed_and_second_lab_teacher_scope(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+
+        # Verify exact even-semester subject sets from uploaded master sheets
+        sem2_codes = set(Subject.objects.filter(branch=cse, semester_id=2).values_list("code", flat=True))
+        self.assertEqual(
+            sem2_codes,
+            {
+                "15261201", "15261202", "15261203", "15261204", "15261205",
+                "15261206", "15261207", "15261208", "15261209", "15261210",
+                "15261211", "15261212", "CSE2-NEC",
+            },
+        )
+        sem4_codes = set(Subject.objects.filter(branch=cse, semester_id=4).values_list("code", flat=True))
+        self.assertEqual(
+            sem4_codes,
+            {
+                "15252201", "15252202", "15252203", "15252204", "15252205",
+                "15252206", "15252207", "15252208", "15252209", "15252210",
+                "15252211", "15252212", "CSE4-NEC",
+            },
+        )
+        sem6_codes = set(Subject.objects.filter(branch=cse, semester_id=6).values_list("code", flat=True))
+        self.assertEqual(
+            sem6_codes,
+            {
+                "15243201", "15243202", "15243203", "15243204", "15243205",
+                "15243206", "15243208", "15243209", "15243210",
+            },
+        )
+
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        client.get(reverse("select_role", args=["teacher"]))
+
+        # Option must be available ONLY on CSE Sem 2, 3, 4, 6
+        for sem in (2, 3, 4, 6):
+            client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": str(sem)})
+            resp = client.get(reverse("teacher_input"))
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.context["allow_second_lab_teacher"])
+            self.assertContains(resp, 'name="second_teacher_id"')
+
+        # Other semesters/branches keep original UI without second_teacher_id
+        for br, sem in (("CSE", 1), ("CSE", 5), ("CSE", 7), ("CSD", 3)):
+            client.post(reverse("program_select"), {"program": "B.Tech", "branch": br, "semester": str(sem)})
+            resp = client.get(reverse("teacher_input"))
+            self.assertEqual(resp.status_code, 200)
+            self.assertFalse(resp.context["allow_second_lab_teacher"])
+            self.assertNotContains(resp, 'name="second_teacher_id"')
+
+    def test_single_teacher_and_two_teacher_lab_assignment_sync_solve_and_display(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_teachers = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        t1, t2, t3, t4, t5 = cse_teachers[:5]
+
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        client.get(reverse("select_role", args=["teacher"]))
+
+        # Verify CSE Sem 3 supports 2-teacher lab while preserving 1-teacher default
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": "3"})
+        sem3_lab1 = Subject.objects.get(branch=cse, semester_id=3, code="15252106")
+        sem3_lab2 = Subject.objects.get(branch=cse, semester_id=3, code="15252107")
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": str(sem3_lab1.id), "teacher_id": str(t1.id), "duration": "2"},
+        )
+        client.post(
+            reverse("teacher_input"),
+            {
+                "action": "add",
+                "subject": str(sem3_lab2.id),
+                "teacher_id": str(t2.id),
+                "second_teacher_id": str(t3.id),
+                "duration": "2",
+            },
+        )
+        bsa3_single = BranchSemesterAssignment.objects.get(branch="CSE", semester=3, subject=sem3_lab1)
+        bsa3_double = BranchSemesterAssignment.objects.get(branch="CSE", semester=3, subject=sem3_lab2)
+        self.assertIsNone(bsa3_single.second_teacher)
+        self.assertEqual(bsa3_double.second_teacher_id, t3.id)
+        for sec in ("A", "B"):
+            e_s = TimetableEntry.objects.get(branch="CSE", semester=3, section=sec, subject=sem3_lab1)
+            e_d = TimetableEntry.objects.get(branch="CSE", semester=3, section=sec, subject=sem3_lab2)
+            self.assertIsNone(e_s.second_teacher)
+            self.assertEqual(e_d.teacher_id, t2.id)
+            self.assertEqual(e_d.second_teacher_id, t3.id)
+
+        # Now build & solve full even-semester CSE Sem 2 timetable with:
+        # - 15261206 (CGM Lab): TWO teachers (t1 + t2) applied to both Sec A & B
+        # - 15261207 (OOP Lab): ONE teacher default (t3)
+        # - 15261208 (BEEE Lab): ONE teacher default (t4)
+        # - Theory taught by t2 & t5 so solver must prevent t2 double-booking while co-teaching CGM Lab!
+        client.post(reverse("program_select"), {"program": "B.Tech", "branch": "CSE", "semester": "2"})
+        l_cgm = Subject.objects.get(branch=cse, semester_id=2, code="15261206")
+        l_oop = Subject.objects.get(branch=cse, semester_id=2, code="15261207")
+        l_bee = Subject.objects.get(branch=cse, semester_id=2, code="15261208")
+        th_cso = Subject.objects.get(branch=cse, semester_id=2, code="15261201")
+        th_oop = Subject.objects.get(branch=cse, semester_id=2, code="15261202")
+
+        client.post(
+            reverse("teacher_input"),
+            {
+                "action": "add",
+                "subject": str(l_cgm.id),
+                "teacher_id": str(t1.id),
+                "second_teacher_id": str(t2.id),
+                "duration": "2",
+            },
+        )
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": str(l_oop.id), "teacher_id": str(t3.id), "duration": "2"},
+        )
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": str(l_bee.id), "teacher_id": str(t4.id), "duration": "2"},
+        )
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": str(th_cso.id), "teacher_id": str(t2.id), "duration": "3"},
+        )
+        client.post(
+            reverse("teacher_input"),
+            {"action": "add", "subject": str(th_oop.id), "teacher_id": str(t5.id), "duration": "3"},
+        )
+
+        # Coordinator UI clearly shows 1-Teacher vs 2-Teacher lab indicator
+        ti_resp = client.get(reverse("teacher_input"))
+        self.assertContains(ti_resp, "2 Teachers (Both Sec A &amp; B)")
+        self.assertContains(ti_resp, "1 Teacher (Default)")
+
+        # Solve and verify zero clashes (including zero double-booking of second_teacher t2)
+        res = solve_global_timetable(branch="CSE", semester=2, section="A", time_limit_seconds=12.0)
+        self.assertTrue(res.success, msg=f"CSE Sem 2 solve failed: {res.message} | {res.diagnostics}")
+        audit = audit_schedule(raise_on_error=True)
+        self.assertEqual(audit["total_clashes"], 0)
+
+        # Verify both teachers appear on BOTH Section A and Section B timetable displays
+        for sec in ("A", "B"):
+            tt_resp = client.get(reverse("timetable_view") + f"?branch=CSE&semester=2&section={sec}")
+            self.assertEqual(tt_resp.status_code, 200)
+            self.assertContains(tt_resp, f"{t1.name} + {t2.name}")
+            self.assertContains(tt_resp, t3.name)
+
+        # Verify audit_schedule catches a double-booked second_teacher
+        cgm_a_slot = ScheduleSlot.objects.filter(
+            requirement__branch="CSE", requirement__semester=2, requirement__section="A", requirement__subject=l_cgm
+        ).first()
+        cso_a_entry = TimetableEntry.objects.get(
+            branch="CSE", semester=2, section="A", subject=th_cso
+        )
+        extra_room = Room.objects.get(room_name="119")
+        ScheduleSlot.objects.create(
+            requirement=cso_a_entry,
+            assigned_room=extra_room,
+            day=cgm_a_slot.day,
+            time_slot=cgm_a_slot.time_slot,
+            is_published=True,
+        )
+        bad_audit = audit_schedule()
+        self.assertFalse(bad_audit["is_valid"])
+        self.assertTrue(
+            any(t2.name in msg for msg in bad_audit["teacher_clashes"]),
+            msg=f"Expected second_teacher clash for {t2.name}, got: {bad_audit['teacher_clashes']}",
+        )
+
+    def test_both_room_type_and_joint_reoptimization_best_fit_fallback(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_teachers = list(Teacher.objects.filter(department="CSE").order_by("id"))
+
+        # Mark SH1 as BOTH (can host Theory & Lab) just like coordinator's live setup
+        sh1 = Room.objects.get(room_name="SH1")
+        sh1.room_type = "BOTH"
+        sh1.can_host_theory = True
+        sh1.can_host_lab = True
+        sh1.save()
+
+        r113a = Room.objects.get(room_name="113A")
+        r113b = Room.objects.get(room_name="113B")
+        r119 = Room.objects.get(room_name="119")
+
+        # Sem 2: 3 theory + 2 labs (pinned 113A / 113B)
+        s2_th = list(Subject.objects.filter(branch=cse, semester_id=2, type="THEORY")[:3])
+        s2_lab = list(Subject.objects.filter(branch=cse, semester_id=2, type="LAB")[:2])
+        for idx, subj in enumerate(s2_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=2, subject=subj, teacher=cse_teachers[idx],
+                weekly_hours=3, room=r113a, room_sec_b=r113b,
+            )
+        for idx, subj in enumerate(s2_lab):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=2, subject=subj, teacher=cse_teachers[3 + idx],
+                second_teacher=cse_teachers[5 + idx], weekly_hours=2,
+            )
+
+        # Sem 4: 3 theory (distinct teachers from Sem 2 so only pinned room conflicts) + 2 labs (pinned SH1 / 119)
+        s4_th = list(Subject.objects.filter(branch=cse, semester_id=4, type="THEORY")[:3])
+        s4_lab = list(Subject.objects.filter(branch=cse, semester_id=4, type="LAB")[:2])
+        for idx, subj in enumerate(s4_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=4, subject=subj, teacher=cse_teachers[11 + idx],
+                weekly_hours=3, room=sh1, room_sec_b=r119,
+            )
+        for idx, subj in enumerate(s4_lab):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=4, subject=subj, teacher=cse_teachers[7 + idx],
+                second_teacher=cse_teachers[9 + idx], weekly_hours=2,
+            )
+
+        # Sem 6: 3 theory + 2 two-teacher labs (auto-rooms)
+        s6_th = list(Subject.objects.filter(branch=cse, semester_id=6, type="THEORY")[:3])
+        s6_lab = list(Subject.objects.filter(branch=cse, semester_id=6, type="LAB")[:2])
+        for idx, subj in enumerate(s6_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=subj, teacher=cse_teachers[10 + idx],
+                weekly_hours=3,
+            )
+        for idx, subj in enumerate(s6_lab):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=subj, teacher=cse_teachers[idx],
+                second_teacher=cse_teachers[13 + (idx % 2)], weekly_hours=2,
+            )
+
+        sync_branch_semester_to_sections()
+
+        # Solve Sem 2, then Sem 4, then Sem 6 cleanly with BOTH-room accounting
+        self.assertTrue(solve_with_smart_fallback(branch="CSE", semester=2, section="A").success)
+        self.assertTrue(solve_with_smart_fallback(branch="CSE", semester=4, section="A").success)
+        res6 = solve_with_smart_fallback(branch="CSE", semester=6, section="A")
+        self.assertTrue(res6.success, msg=f"Sem 6 failed: {res6.message} | {res6.diagnostics}")
+        audit_schedule(raise_on_error=True)
+
+        # Now force pinned room collision across Sem 2, Sem 4, Sem 6 (all pinned to 113A for both Sec A & B -> 54h > 35h!)
+        # Pass 1 & Pass 2 fail on pinned 113A saturation -> Pass 3 best-fit rooms succeeds with 0 clashes & preserves 2-teacher labs!
+        BranchSemesterAssignment.objects.filter(branch="CSE", semester__in=(2, 4, 6), subject__type="THEORY").update(
+            room=r113a, room_sec_b=r113a
+        )
+        sync_branch_semester_to_sections()
+        ScheduleSlot.objects.all().delete()
+        pv = PolicyVersion.objects.first().code if PolicyVersion.objects.exists() else "2026-ODD"
+        SchedulingRule.objects.create(
+            policy_version=pv, rule_code="TEST-PIN", branch="CSE", semester=2, section="A",
+            subject_code=s2_th[0].code, rule_type="PIN_DAY_AND_TIME", allowed_days=["Monday", "Wednesday", "Friday"], time_range="10:00-11:00", strength="HARD",
+        )
+        SchedulingRule.objects.create(
+            policy_version=pv, rule_code="TEST-PIN2", branch="CSE", semester=4, section="A",
+            subject_code=s4_th[0].code, rule_type="PIN_DAY_AND_TIME", allowed_days=["Monday", "Wednesday", "Friday"], time_range="10:00-11:00", strength="HARD",
+        )
+
+        # Solve Sem 2 first (pins 113A on Mon/Wed/Fri 10-11), then Sem 4 -> Pass 3 best-fit succeeds with 0 clashes & preserves 2-teacher labs
+        self.assertTrue(solve_with_smart_fallback(branch="CSE", semester=2, section="A").success)
+        res_bf = solve_with_smart_fallback(branch="CSE", semester=4, section="A")
+        self.assertTrue(res_bf.success, msg=f"Best-fit fallback failed: {res_bf.message} | {res_bf.diagnostics}")
+        self.assertIn("Auto-selected best-fit same-branch rooms", res_bf.message)
+        audit_schedule(raise_on_error=True)
+        # Verify 2-teacher labs stayed intact
+        for subj in s2_lab + s4_lab + s6_lab:
+            for sec in ("A", "B"):
+                e = TimetableEntry.objects.get(branch="CSE", semester=subj.semester_id, section=sec, subject=subj)
+                self.assertIsNotNone(e.second_teacher)
+
+    def test_teacher_editable_nec_day_time_rule_and_existing_defaults(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_teachers = list(Teacher.objects.filter(department="CSE").order_by("id"))
+
+        # CSE Sem 4 Theory + 2 Labs + NEC (default Year 2 auto = Tuesday 5-6 PM)
+        s4_th = list(Subject.objects.filter(branch=cse, semester_id=4, type="THEORY")[:3])
+        s4_lab = list(Subject.objects.filter(branch=cse, semester_id=4, type="LAB")[:2])
+        s4_nec = Subject.objects.get(branch=cse, semester_id=4, code="CSE4-NEC")
+        for idx, subj in enumerate(s4_th):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=4, subject=subj, teacher=cse_teachers[idx], weekly_hours=3
+            )
+        for idx, subj in enumerate(s4_lab):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=4, subject=subj, teacher=cse_teachers[3 + idx], weekly_hours=2
+            )
+        BranchSemesterAssignment.objects.create(
+            branch="CSE", semester=4, subject=s4_nec, teacher=None, weekly_hours=1
+        )
+        sync_branch_semester_to_sections()
+
+        # 1) Without rule: keeps existing Year 2 default (Tuesday 05:00 PM - 06:00 PM)
+        res_auto = solve_with_smart_fallback(branch="CSE", semester=4, section="A")
+        self.assertTrue(res_auto.success, msg=f"Auto Sem 4 failed: {res_auto.message} | {res_auto.diagnostics}")
+        nec_auto = ScheduleSlot.objects.filter(
+            requirement__branch="CSE", requirement__semester=4, requirement__subject=s4_nec
+        )
+        self.assertEqual(nec_auto.count(), 2)
+        self.assertTrue(all(s.day == "Tuesday" and s.time_slot == "05:00 PM – 06:00 PM" for s in nec_auto))
+
+        # 2) Teacher edits Sem 4 NEC to Thursday, 5:00 to 6:00 using existing Policy Rule workflow
+        pv = PolicyVersion.objects.first().code if PolicyVersion.objects.exists() else "2026-ODD"
+        SchedulingRule.objects.create(
+            policy_version=pv,
+            rule_code="NEC-MOVE-4",
+            rule_type="PIN_DAY_AND_TIME",
+            branch="CSE",
+            semester=4,
+            section="ALL",
+            subject_code="NEC",  # Also verify short_code matching!
+            allowed_days=["Thursday"],
+            time_range="5:00 to 6:00",
+            strength="HARD",
+            is_active=True,
+        )
+        res_moved = solve_with_smart_fallback(branch="CSE", semester=4, section="A")
+        self.assertTrue(res_moved.success, msg=f"Moved NEC Sem 4 failed: {res_moved.message} | {res_moved.diagnostics}")
+        audit_schedule(raise_on_error=True)
+
+        nec_moved = ScheduleSlot.objects.filter(
+            requirement__branch="CSE", requirement__semester=4, requirement__subject=s4_nec
+        )
+        self.assertEqual(nec_moved.count(), 2)
+        self.assertTrue(all(s.day == "Thursday" and s.time_slot == "05:00 PM – 06:00 PM" for s in nec_moved))
+        # Non-NEC classes must not overlap Thursday 5-6 PM
+        self.assertEqual(
+            ScheduleSlot.objects.filter(
+                requirement__branch="CSE",
+                requirement__semester=4,
+                day="Thursday",
+                time_slot="05:00 PM – 06:00 PM",
+            ).exclude(requirement__subject=s4_nec).count(),
+            0,
+        )
+
+    def test_strict_room_types_for_theory_lab_semprof_and_project_workshop(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_teachers = list(Teacher.objects.filter(department="CSE").order_by("id"))
+
+        # Even if SH1 is configured as BOTH, LABs must go ONLY in dedicated LAB rooms,
+        # THEORY only in THEORY rooms, and PROJECT_WORKSHOP in THEORY rooms (like SH1)!
+        sh1 = Room.objects.get(room_name="SH1")
+        sh1.room_type = "BOTH"
+        sh1.can_host_theory = True
+        sh1.can_host_lab = True
+        sh1.save()
+
+        # Make Sem 6 Sem Prof a LAB (2h) AND keep Capstone as PROJECT_WORKSHOP (2h)
+        semprof6 = Subject.objects.get(branch=cse, semester_id=6, code="15243206")
+        semprof6.type = "LAB"
+        semprof6.weekly_lectures = 2
+        semprof6.session_duration = 2
+        semprof6.save()
+
+        capstone6 = Subject.objects.get(branch=cse, semester_id=6, code="15243209")
+        capstone6.type = "PROJECT_WORKSHOP"
+        capstone6.weekly_lectures = 2
+        capstone6.session_duration = 2
+        capstone6.save()
+
+        th_subjs = list(Subject.objects.filter(branch=cse, semester_id=6, type="THEORY")[:3])
+        reg_labs = list(Subject.objects.filter(branch=cse, semester_id=6, type="LAB").exclude(pk=semprof6.pk)[:2])
+        lab_subjs = reg_labs + [semprof6]
+        for idx, subj in enumerate(th_subjs):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=subj, teacher=cse_teachers[idx], weekly_hours=3
+            )
+        for idx, subj in enumerate(lab_subjs):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=subj, teacher=cse_teachers[3 + idx],
+                second_teacher=cse_teachers[6 + idx], weekly_hours=2,
+            )
+        BranchSemesterAssignment.objects.create(
+            branch="CSE", semester=6, subject=capstone6, teacher=cse_teachers[10], room=sh1, room_sec_b=sh1, weekly_hours=2
+        )
+        sync_branch_semester_to_sections(branch="CSE", semester=6)
+
+        res = solve_with_smart_fallback(branch="CSE", semester=6, section="A")
+        self.assertTrue(res.success, msg=f"Solve failed: {res.message} | {res.diagnostics}")
+        audit_schedule(raise_on_error=True)
+
+        # THEORY -> only can_host_theory rooms (never LAB)
+        for sl in ScheduleSlot.objects.filter(requirement__branch="CSE", requirement__semester=6, requirement__subject__type="THEORY").select_related("assigned_room"):
+            self.assertTrue(sl.assigned_room.can_host_theory)
+            self.assertNotEqual(sl.assigned_room.room_type, "LAB")
+
+        # Sem Prof (even when typed LAB) -> ALWAYS in a Theory room (never dedicated LAB) for BOTH sections A & B!
+        semprof_slots = ScheduleSlot.objects.filter(
+            requirement__branch="CSE", requirement__semester=6, requirement__subject=semprof6
+        ).select_related("assigned_room", "requirement")
+        self.assertEqual(semprof_slots.count(), 4)  # 2h Sec A + 2h Sec B
+        self.assertEqual({sl.requirement.section for sl in semprof_slots}, {"A", "B"})
+        for sl in semprof_slots:
+            self.assertTrue(sl.assigned_room.can_host_theory)
+            self.assertNotEqual(sl.assigned_room.room_type, "LAB")
+
+        # Regular LABs -> ONLY dedicated LAB rooms (PL3-LAB, PL4-LAB, CC-LAB), NEVER SH1!
+        for sl in ScheduleSlot.objects.filter(requirement__branch="CSE", requirement__semester=6, requirement__subject__type="LAB").exclude(requirement__subject=semprof6).select_related("assigned_room"):
+            self.assertEqual(sl.assigned_room.room_type, "LAB")
+            self.assertNotEqual(sl.assigned_room.room_name, "SH1")
+
+        # PROJECT_WORKSHOP (Capstone) -> placed in Theory room SH1 cleanly
+        for sl in ScheduleSlot.objects.filter(requirement__branch="CSE", requirement__semester=6, requirement__subject=capstone6).select_related("assigned_room"):
+            self.assertTrue(sl.assigned_room.can_host_theory)
+
+    def test_admin_panel_one_week_teacher_workload_comparison(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_teachers = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        t1, t2, t3 = cse_teachers[:3]
+
+        l1, l2 = list(Subject.objects.filter(branch=cse, semester_id=2, type="LAB")[:2])
+        th1 = Subject.objects.filter(branch=cse, semester_id=2, type="THEORY").first()
+        BranchSemesterAssignment.objects.create(
+            branch="CSE", semester=2, subject=l1, teacher=t1, second_teacher=t2, weekly_hours=2
+        )
+        BranchSemesterAssignment.objects.create(
+            branch="CSE", semester=2, subject=l2, teacher=t3, weekly_hours=2
+        )
+        BranchSemesterAssignment.objects.create(
+            branch="CSE", semester=2, subject=th1, teacher=t1, weekly_hours=3
+        )
+        sync_branch_semester_to_sections(branch="CSE", semester=2)
+        res = solve_with_smart_fallback(branch="CSE", semester=2, section="A")
+        self.assertTrue(res.success)
+
+        client = Client()
+        teacher_user = User.objects.get(username="teacher")
+        client.force_login(teacher_user)
+        resp = client.get(reverse("admin_panel") + "?tab=audit")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "One-Week Teacher Workload Comparison")
+        self.assertContains(resp, "sortWorkloadTable")
+
+        wl_by_id = {row["teacher"].id: row for row in resp.context["teacher_workload"]}
+        # t1 teaches l1 (2h*2=4h) + th1 (3h*2=6h) = 10h; t2 co-teaches l1 (2h*2=4h); t3 teaches l2 (2h*2=4h)
+        self.assertEqual(wl_by_id[t1.id]["hours"], 10)
+        self.assertEqual(wl_by_id[t2.id]["hours"], 4)
+        self.assertEqual(wl_by_id[t3.id]["hours"], 4)
+        self.assertEqual(wl_by_id[t1.id]["lab_hours"], 4)
+        self.assertEqual(wl_by_id[t1.id]["theory_hours"], 6)
+
+    def test_cse_sem2_sem4_sem6_concurrent_solve_with_sh1_and_five_labs(self):
+        """
+        Reproduces concurrent CSE Sem 2 + Sem 4 + Sem 6 with SH1 set to BOTH and legacy pin on Sem 2 Sem Prof:
+        Sem 6 (5 two-teacher LABs + 4 THEORY) must solve jointly with 0 clashes.
+        """
+        seed_all(reset=True, include_mappings=False)
+        sh1 = Room.objects.get(room_name="SH1")
+        sh1.room_type = "BOTH"
+        sh1.save()
+
+        cse = Branch.objects.get(name="CSE")
+        cse_t = list(Teacher.objects.filter(department="CSE").order_by("id"))
+
+        # Sem 2 (5 labs incl. SH1-pinned Sem Prof + 5 theories + NEC)
+        s2_labs = list(Subject.objects.filter(branch=cse, semester_id=2, type="LAB")[:5])
+        for i, lb in enumerate(s2_labs):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE",
+                semester=2,
+                subject=lb,
+                teacher=cse_t[i % 10],
+                second_teacher=cse_t[(i + 3) % 10],
+                room=sh1 if i == 3 else None,
+                weekly_hours=2,
+            )
+        for i, th in enumerate(list(Subject.objects.filter(branch=cse, semester_id=2, type="THEORY")[:5])):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=2, subject=th, teacher=cse_t[(i + 5) % 12], weekly_hours=3
+            )
+        s2_nec = Subject.objects.get(branch=cse, semester_id=2, code="CSE2-NEC")
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=s2_nec, teacher=None, weekly_hours=1)
+        sync_branch_semester_to_sections(branch="CSE", semester=2)
+        r2 = solve_with_smart_fallback(branch="CSE", semester=2, section="A")
+        self.assertTrue(r2.success, msg=f"Sem 2 failed: {r2.message} | {r2.diagnostics}")
+
+        # Sem 4 (4 labs + 1 Sem Prof project + 5 theories + NEC)
+        s4_labs = list(Subject.objects.filter(branch=cse, semester_id=4, type="LAB")[:4])
+        for i, lb in enumerate(s4_labs):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE",
+                semester=4,
+                subject=lb,
+                teacher=cse_t[(i + 1) % 12],
+                second_teacher=cse_t[(i + 4) % 12],
+                weekly_hours=2,
+            )
+        s4_sp = Subject.objects.filter(branch=cse, semester_id=4, type="PROJECT_WORKSHOP", is_nec=False).first()
+        if s4_sp:
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=4, subject=s4_sp, teacher=cse_t[12], weekly_hours=2
+            )
+        for i, th in enumerate(list(Subject.objects.filter(branch=cse, semester_id=4, type="THEORY")[:5])):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=4, subject=th, teacher=cse_t[(i + 7) % 14], weekly_hours=3
+            )
+        s4_nec = Subject.objects.get(branch=cse, semester_id=4, code="CSE4-NEC")
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=4, subject=s4_nec, teacher=None, weekly_hours=1)
+        sync_branch_semester_to_sections(branch="CSE", semester=4)
+        r4 = solve_with_smart_fallback(branch="CSE", semester=4, section="A")
+        self.assertTrue(r4.success, msg=f"Sem 4 failed: {r4.message} | {r4.diagnostics}")
+
+        # Sem 6 (5 two-teacher LABs + 4 THEORY)
+        s6_labs = list(Subject.objects.filter(branch=cse, semester_id=6, type="LAB")[:5])
+        for i, lb in enumerate(s6_labs):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE",
+                semester=6,
+                subject=lb,
+                teacher=cse_t[(i + 2) % 15],
+                second_teacher=cse_t[(i + 6) % 15],
+                weekly_hours=2,
+            )
+        for i, th in enumerate(list(Subject.objects.filter(branch=cse, semester_id=6, type="THEORY")[:4])):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=th, teacher=cse_t[(i + 9) % 15], weekly_hours=3
+            )
+        sync_branch_semester_to_sections(branch="CSE", semester=6)
+        r6 = solve_with_smart_fallback(branch="CSE", semester=6, section="A", time_limit_seconds=25.0)
+        self.assertTrue(r6.success, msg=f"Sem 6 failed: {r6.message} | {r6.diagnostics}")
+        audit = audit_schedule(raise_on_error=True)
+        self.assertTrue(audit["is_valid"])
+
+    def test_nec_activity_leaves_all_teachers_and_rooms_free(self):
+        """
+        Activity-based NEC keeps all teachers available and all classrooms free:
+        even if another semester occupies all 5 CSE rooms and the same teacher at NEC's slot,
+        zero clashes occur and unpinned NEC leaves assigned_room=None.
+        """
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_t = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        s2_nec = Subject.objects.get(branch=cse, semester_id=2, code="CSE2-NEC")
+        s2_th = Subject.objects.filter(branch=cse, semester_id=2, type="THEORY").first()
+        s2_labs = list(Subject.objects.filter(branch=cse, semester_id=2, type="LAB")[:2])
+
+        # Assign a teacher explicitly on NEC AND reuse that same teacher in Sem 4 pinned to Monday 5-6 PM (Year 1 NEC slot)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=s2_nec, teacher=cse_t[0], weekly_hours=1)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=s2_th, teacher=cse_t[1], weekly_hours=3)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=s2_labs[0], teacher=cse_t[2], weekly_hours=2)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=s2_labs[1], teacher=cse_t[3], weekly_hours=2)
+
+        s4_th = Subject.objects.filter(branch=cse, semester_id=4, type="THEORY").first()
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=4, subject=s4_th, teacher=cse_t[0], weekly_hours=1)
+        pv = PolicyVersion.objects.first().code if PolicyVersion.objects.exists() else "2026-ODD"
+        SchedulingRule.objects.create(
+            policy_version=pv,
+            rule_code="S4-MON5",
+            rule_type="PIN_DAY_AND_TIME",
+            branch="CSE",
+            semester=4,
+            section="A",
+            subject_code=s4_th.code,
+            allowed_days=["Monday"],
+            time_range="17:00-18:00",
+            strength="HARD",
+        )
+        sync_branch_semester_to_sections()
+        res = solve_with_smart_fallback(time_limit_seconds=15.0)
+        self.assertTrue(res.success, msg=f"{res.message} | {res.diagnostics}")
+        audit_schedule(raise_on_error=True)
+
+        nec_slots = ScheduleSlot.objects.filter(requirement__subject=s2_nec)
+        self.assertEqual(nec_slots.count(), 2)
+        self.assertTrue(all(s.day == "Monday" and s.time_slot == "05:00 PM – 06:00 PM" for s in nec_slots))
+        self.assertTrue(all(s.assigned_room is None for s in nec_slots))
+
+    def test_ai_teacher_advisor_suggests_and_applies_two_teacher_fix_on_overloaded_input(self):
+        """
+        When teacher input overloads 1 teacher across all Sem 6 subjects/labs, the AI Advisor
+        finds a minimal swap preserving 2-teacher labs, and applying it generates a 0-clash timetable.
+        """
+        from accounts.ai_advisor import analyze_and_suggest_teacher_plan
+
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_t = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        overloaded = cse_t[0]
+        second_shared = cse_t[1]
+
+        s6_labs = list(Subject.objects.filter(branch=cse, semester_id=6, type="LAB")[:3])
+        for lb in s6_labs:
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=lb, teacher=overloaded, second_teacher=second_shared, weekly_hours=2
+            )
+        for th in list(Subject.objects.filter(branch=cse, semester_id=6, type="THEORY")[:3]):
+            BranchSemesterAssignment.objects.create(
+                branch="CSE", semester=6, subject=th, teacher=overloaded, weekly_hours=3
+            )
+        sync_branch_semester_to_sections(branch="CSE", semester=6)
+
+        bad_res = solve_with_smart_fallback(branch="CSE", semester=6, section="A")
+        self.assertFalse(bad_res.success)
+
+        advice = analyze_and_suggest_teacher_plan(branch="CSE", semester=6, time_limit_seconds=12.0)
+        self.assertTrue(advice.can_fix, msg=f"AI advisor failed to fix: {advice.summary} | {advice.root_causes}")
+        self.assertTrue(len(advice.suggestions) > 0)
+
+        # Simulate view workflow: store advice in session, POST apply_ai_suggestions
+        client = Client()
+        client.force_login(User.objects.get(username="teacher"))
+        sess = client.session
+        sess["program"] = "B.Tech"
+        sess["branch"] = "CSE"
+        sess["semester"] = 6
+        sess["section"] = "A"
+        sess["role"] = "teacher"
+        sess["ai_teacher_advice"] = advice.to_session_dict()
+        sess.save()
+
+        resp = client.post(reverse("teacher_input"), {"action": "apply_ai_suggestions"}, follow=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(ScheduleSlot.objects.filter(requirement__branch="CSE", requirement__semester=6).exists())
+        audit_schedule(raise_on_error=True)
+        # Ensure all 2-teacher labs kept 2 distinct teachers after AI swap
+        for bsa in BranchSemesterAssignment.objects.filter(branch="CSE", semester=6, subject__type="LAB"):
+            self.assertTrue(bsa.has_two_lab_teachers)
+
+    def test_admin_panel_teacher_max_load_25_hours_supported(self):
+        seed_all(reset=True, include_mappings=False)
+        client = Client()
+        client.force_login(User.objects.get(username="teacher"))
+        client.post(
+            reverse("admin_panel"),
+            {
+                "action": "save_settings",
+                "session_name": "July–December 2026",
+                "max_labs_per_day": 1,
+                "teacher_max_weekly_hours": 25,
+                "section_size": 60,
+                "lab_batch_size": 35,
+                "batches_per_section": 4,
+                "nec_time_slot": "05:00 PM – 06:00 PM",
+                "nec_day_1": "Monday",
+                "nec_day_2": "Tuesday",
+                "nec_day_3": "Wednesday",
+                "nec_day_4": "Thursday",
+            },
+        )
+        cfg = ScheduleSettings.get_solo()
+        self.assertEqual(cfg.teacher_max_weekly_hours, 25)
+
+        cse = Branch.objects.get(name="CSE")
+        cse_t = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        heavy_t = cse_t[0]
+        # Assign heavy_t 24 hours across Sem 2 & Sem 4 (4 theory subjects x 2 sections x 3h = 24h)
+        s2_ths = list(Subject.objects.filter(branch=cse, semester_id=2, type="THEORY")[:2])
+        s4_ths = list(Subject.objects.filter(branch=cse, semester_id=4, type="THEORY")[:2])
+        for th in s2_ths:
+            BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=th, teacher=heavy_t, weekly_hours=3)
+        for th in s4_ths:
+            BranchSemesterAssignment.objects.create(branch="CSE", semester=4, subject=th, teacher=heavy_t, weekly_hours=3)
+        sync_branch_semester_to_sections()
+        res = solve_with_smart_fallback(time_limit_seconds=12.0)
+        self.assertTrue(res.success, msg=f"24h load failed: {res.message} | {res.diagnostics}")
+
+        resp = client.get(reverse("admin_panel") + "?tab=audit")
+        self.assertContains(resp, "Max Ref: 25 hrs")
+        wl_by_id = {row["teacher"].id: row for row in resp.context["teacher_workload"]}
+        self.assertEqual(wl_by_id[heavy_t.id]["hours"], 24)
+        self.assertEqual(wl_by_id[heavy_t.id]["status_label"], "High Load")
+
+    def test_admin_panel_teacher_and_room_timetable_lookups(self):
+        seed_all(reset=True, include_mappings=False)
+        cse = Branch.objects.get(name="CSE")
+        cse_t = list(Teacher.objects.filter(department="CSE").order_by("id"))
+        t1, t2, t3 = cse_t[:3]
+        th1 = Subject.objects.filter(branch=cse, semester_id=2, type="THEORY").first()
+        l1, l2 = list(Subject.objects.filter(branch=cse, semester_id=2, type="LAB")[:2])
+
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=th1, teacher=t1, weekly_hours=3)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=l1, teacher=t1, second_teacher=t2, weekly_hours=2)
+        BranchSemesterAssignment.objects.create(branch="CSE", semester=2, subject=l2, teacher=t3, weekly_hours=2)
+        sync_branch_semester_to_sections(branch="CSE", semester=2)
+        res = solve_with_smart_fallback(branch="CSE", semester=2, section="A")
+        self.assertTrue(res.success, msg=f"{res.message} | {res.diagnostics}")
+
+        sample_slot = ScheduleSlot.objects.filter(requirement__teacher=t1, is_published=True).select_related("assigned_room").first()
+        self.assertIsNotNone(sample_slot)
+        sample_room = sample_slot.room_obj
+
+        client = Client()
+        client.force_login(User.objects.get(username="teacher"))
+        resp = client.get(
+            reverse("admin_panel"),
+            {
+                "tab": "schedules",
+                "teacher_id": t1.id,
+                "room_id": sample_room.id,
+                "check_day": sample_slot.day,
+                "check_slot": sample_slot.time_slot,
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Teacher Day-by-Day Timetable")
+        self.assertContains(resp, "Room &amp; Lab Occupancy Timetable (Busy vs. Free)")
+        self.assertContains(resp, "All Rooms Availability Check")
+
+        lookups = resp.context["sched_lookups"]
+        self.assertEqual(lookups["teacher_stats"]["total_hours"], 10)  # 3h*2 + 2h*2
+        self.assertTrue(lookups["room_stats"]["busy_hours"] >= 1)
+        busy_room_ids = {b["room"].id for b in lookups["busy_rooms_now"]}
+        free_room_ids = {r.id for r in lookups["free_rooms_now"]}
+        self.assertIn(sample_room.id, busy_room_ids)
+        self.assertFalse(busy_room_ids & free_room_ids)
+
+
+
+
+
 
 
 

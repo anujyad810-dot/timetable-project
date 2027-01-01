@@ -1,7 +1,7 @@
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from django.db import transaction
 from ortools.sat.python import cp_model
@@ -69,11 +69,23 @@ def _teacher_unavailable_set(teacher) -> set:
 
 def _required_capacity_for_entry(entry: TimetableEntry, settings_obj: ScheduleSettings) -> int:
     """Returns required room seat count for Theory vs Lab/Project entries."""
+    if is_semprof_subject(entry.subject):
+        return int(getattr(settings_obj, "section_size", 60) or 60)
     if entry.subject.type == "LAB":
         return int(getattr(settings_obj, "lab_batch_size", 35) or 35)
     if entry.subject.type == "PROJECT_WORKSHOP":
         return int(getattr(settings_obj, "lab_batch_size", 35) or 35)
     return int(getattr(settings_obj, "section_size", 60) or 60)
+
+
+def is_semprof_subject(subject) -> bool:
+    """
+    Semester Proficiency (Sem Prof) is a 2-hr paired session that is ALWAYS
+    conducted in a Theory classroom (not a Lab room) for both sections.
+    """
+    short = (getattr(subject, "short_code", "") or "").upper().replace(" ", "")
+    name = (getattr(subject, "name", "") or "").upper()
+    return "SEMPROF" in short or "SEMESTER PROFICIENCY" in name
 
 
 def _room_matches_branch(room: Room, branch: str, allow_all: bool = False) -> bool:
@@ -84,21 +96,68 @@ def _room_matches_branch(room: Room, branch: str, allow_all: bool = False) -> bo
     return bool(allow_all and rb == "ALL")
 
 
+def _is_true_lab_room(room: Room) -> bool:
+    """
+    Returns True for dedicated LAB rooms or explicitly LAB-named BOTH rooms (e.g. PL2-LAB),
+    excluding classrooms/halls like SH1 even if marked BOTH.
+    """
+    if not room.can_host_lab:
+        return False
+    if room.room_type == "LAB":
+        return True
+    return room.room_type == "BOTH" and "LAB" in (room.room_name or "").upper()
+
+
+def _branch_lab_rooms(lab_rooms: List[Room], br: str, pref_id: Optional[int] = None) -> List[Room]:
+    """
+    Returns eligible LAB rooms for a branch, strictly prioritizing dedicated
+    LAB rooms so Theory classrooms (even if marked BOTH like SH1) never host LABs
+    whenever dedicated LAB rooms exist.
+    """
+    br_ded = [
+        r for r in lab_rooms
+        if _is_true_lab_room(r) and (
+            _room_matches_branch(r, br, allow_all=False)
+            or (pref_id and r.id == pref_id and _room_matches_branch(r, br, allow_all=True))
+        )
+    ]
+    if len(br_ded) >= 2:
+        return br_ded
+    br_any_ded = [r for r in lab_rooms if _is_true_lab_room(r) and _room_matches_branch(r, br, allow_all=True)]
+    if len(br_ded) == 1:
+        extra_both = [
+            r for r in lab_rooms
+            if not _is_true_lab_room(r) and r.can_host_lab and _room_matches_branch(r, br, allow_all=False)
+        ]
+        if extra_both:
+            return br_ded + extra_both
+        return br_ded
+    br_all = [
+        r for r in lab_rooms
+        if r.can_host_lab and (
+            _room_matches_branch(r, br, allow_all=False)
+            or (pref_id and r.id == pref_id and _room_matches_branch(r, br, allow_all=True))
+        )
+    ]
+    return br_all or br_any_ded
+
+
 def _eligible_rooms_for_entry(
     entry: TimetableEntry,
     theory_rooms: List[Room],
     lab_rooms: List[Room],
     all_rooms: List[Room],
     settings_obj: Optional[ScheduleSettings] = None,
+    ignore_pinned_lock: bool = False,
 ) -> Tuple[List[Room], Optional[str]]:
     """
     Enforces Strict Branch Room Ownership, Room-Type Matching, Active Status,
     and Capacity >= Section/Batch Size:
       - CSE rooms/labs are strictly isolated from CSD rooms/labs
       - Inactive rooms (is_active=False) are never eligible
-      - THEORY -> branch rooms with can_host_theory=True and capacity >= section_size
-      - LAB -> branch labs with can_host_lab=True and capacity >= lab_batch_size
-      - PROJECT_WORKSHOP / NEC -> branch rooms (or shared ALL when preferred)
+      - THEORY -> branch rooms with can_host_theory=True and capacity >= section_size (never LAB rooms)
+      - LAB -> branch LAB rooms with can_host_lab=True and capacity >= lab_batch_size (never Theory classrooms)
+      - PROJECT_WORKSHOP -> branch Theory rooms (can_host_theory=True, e.g. SH1) when available, else branch rooms
     """
     settings_obj = settings_obj or ScheduleSettings.get_solo()
     req_cap = _required_capacity_for_entry(entry, settings_obj)
@@ -124,18 +183,28 @@ def _eligible_rooms_for_entry(
                 f"'{entry.subject.name}': room '{pinned.room_name}' capacity ({pinned.capacity}) < required size ({req_cap})."
             )
 
-    if subj_type == "THEORY":
-        if pinned:
-            if not pinned.can_host_theory:
+    if subj_type == "THEORY" or is_semprof_subject(entry.subject):
+        if pinned and (not pinned.can_host_theory or _is_true_lab_room(pinned)):
+            if ignore_pinned_lock:
+                pinned = None
+            else:
                 return [], (
                     f"Room type mismatch for {entry.branch}-{entry.semester}{entry.section} "
-                    f"'{entry.subject.name}': THEORY subject cannot be hosted in LAB-only room '{pinned.room_name}'."
+                    f"'{entry.subject.name}': must be hosted in a Theory classroom, not LAB room '{pinned.room_name}'."
                 )
+        if pinned and not ignore_pinned_lock:
             return [pinned], None
+        # Include all branch classrooms capable of hosting Theory (e.g. 113A, 113B, 105, 119, and SH1),
+        # while Stage 2 prefers dedicated THEORY classrooms (+40) before dual-purpose halls.
         sized = [
             r for r in theory_rooms
-            if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=False)
+            if r.is_active and r.can_host_theory and not _is_true_lab_room(r) and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=False)
         ]
+        if not sized:
+            sized = [
+                r for r in theory_rooms
+                if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=False)
+            ]
         if not sized:
             sized = [
                 r for r in theory_rooms
@@ -149,25 +218,24 @@ def _eligible_rooms_for_entry(
         return sized, None
 
     if subj_type == "LAB":
-        if pinned:
-            if not pinned.can_host_lab:
+        ded_lab_count = len([r for r in lab_rooms if _is_true_lab_room(r) and _room_matches_branch(r, br, allow_all=False)])
+        if pinned and (not pinned.can_host_lab or (ded_lab_count >= 2 and not _is_true_lab_room(pinned))):
+            if ignore_pinned_lock:
+                pinned = None
+            else:
                 return [], (
                     f"Room type mismatch for {entry.branch}-{entry.semester}{entry.section} "
-                    f"'{entry.subject.name}': LAB subject cannot be hosted in THEORY-only room '{pinned.room_name}'."
+                    f"'{entry.subject.name}': LAB subject must be hosted in a LAB room, not '{pinned.room_name}' ({pinned.room_type})."
                 )
+        if pinned and not ignore_pinned_lock:
             return [pinned], None
         pref_id = entry.subject.preferred_room_id
-        sized = [
-            r for r in lab_rooms
-            if r.is_active and r.capacity >= req_cap and (
-                _room_matches_branch(r, br, allow_all=False)
-                or (pref_id and r.id == pref_id and _room_matches_branch(r, br, allow_all=True))
-            )
-        ]
+        sized_pool = [r for r in lab_rooms if r.is_active and r.capacity >= req_cap]
+        sized = _branch_lab_rooms(sized_pool, br, pref_id=pref_id)
         if not sized:
             sized = [
-                r for r in lab_rooms
-                if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=True)
+                r for r in sized_pool
+                if _room_matches_branch(r, br, allow_all=True)
             ]
         if not sized:
             return [], (
@@ -176,8 +244,9 @@ def _eligible_rooms_for_entry(
             )
         return sized, None
 
-    if pinned:
+    if pinned and not ignore_pinned_lock:
         return [pinned], None
+    # PROJECT_WORKSHOP / NEC: allow Theory rooms (such as SH1, 113A, etc.) + branch pool
     sized = [
         r for r in all_rooms
         if r.is_active and r.capacity >= req_cap and _room_matches_branch(r, br, allow_all=False)
@@ -209,13 +278,13 @@ def _has_teacher_clash_free_derangement(
         if idx == n:
             return True
         la = labs_a[idx]
-        ta = la.effective_teacher_id
+        ta_set = la.teacher_id_set
         for j, lb in enumerate(labs_b):
             if used_b[j]:
                 continue
             if lb.subject_id == la.subject_id:
                 continue
-            if lb.effective_teacher_id == ta:
+            if ta_set & lb.teacher_id_set:
                 continue
             used_b[j] = True
             if _bt(idx + 1):
@@ -286,11 +355,12 @@ def _validate_paired_labs(
             if not _has_teacher_clash_free_derangement(labs_a, labs_b):
                 shared_teachers = sorted(
                     {
-                        f"{la.effective_teacher.name} ({la.subject.short_code or la.subject.name})"
+                        f"{t.name} ({la.subject.short_code or la.subject.name})"
                         for la in labs_a
                         for lb in labs_b
                         if la.subject_id != lb.subject_id
-                        and la.effective_teacher_id == lb.effective_teacher_id
+                        for t in la.all_teachers
+                        if t.id in lb.teacher_id_set
                     }
                 )
                 errors.append(
@@ -310,14 +380,27 @@ def _validate_nec_entries(
     days: List[str],
     nec_day_map: Dict[int, str],
     nec_slot: str,
+    compiled_rules: Optional[Dict[int, Any]] = None,
 ) -> List[str]:
-    """Validates NEC configuration, durations, teacher availability, and non-overlapping instructors."""
-    active_years = sorted({get_year_for_semester(e.semester) for e in entries})
-    errors = validate_nec_config(nec_day_map, nec_slot, days, active_years=active_years)
+    """
+    Validates NEC configuration, durations, teacher availability, and non-overlapping instructors.
+    Respects teacher-edited PIN_DAYS / PIN_TIME / PIN_DAY_AND_TIME overrides on NEC entries.
+    """
+    auto_nec_years = set()
+    for e in entries:
+        if not e.is_nec_entry:
+            continue
+        cr = compiled_rules.get(e.id) if compiled_rules else None
+        if cr and (cr.allowed_days is not None or cr.allowed_slots is not None):
+            continue
+        auto_nec_years.add(get_year_for_semester(e.semester))
+
+    active_years = sorted(auto_nec_years) if compiled_rules is not None else sorted({get_year_for_semester(e.semester) for e in entries})
+    errors = validate_nec_config(nec_day_map, nec_slot, days, active_years=active_years) if active_years else []
     if errors:
         return errors
 
-    nec_teachers_by_year = defaultdict(list)
+    nec_teachers_by_slot = defaultdict(list)
     for e in entries:
         eff_teacher = e.effective_teacher
         if not e.is_nec_entry:
@@ -336,22 +419,22 @@ def _validate_nec_entries(
             # Activity-based NEC: teacher is optional
             continue
         yr = get_year_for_semester(e.semester)
-        nec_day = nec_day_map[yr]
-        if (nec_day, nec_slot) in _teacher_unavailable_set(eff_teacher):
+        cr = compiled_rules.get(e.id) if compiled_rules else None
+        cand_days = [d for d in days if d in cr.allowed_days] if (cr and cr.allowed_days is not None) else [nec_day_map[yr]]
+        cand_slots = [TEACHING_SLOTS[i] for i in sorted(cr.allowed_slots)] if (cr and cr.allowed_slots is not None) else [nec_slot]
+        t_unavail = _teacher_unavailable_set(eff_teacher)
+        usable = [
+            (d, s)
+            for d in cand_days
+            for s in cand_slots
+            if (d, s) not in t_unavail
+        ]
+        if not usable:
             errors.append(
-                f"NEC teacher unavailability: '{eff_teacher.name}' is marked unavailable during "
-                f"Year {yr} NEC slot ({nec_day} {nec_slot})."
+                f"NEC teacher unavailability: '{eff_teacher.name}' has no available slot among {cand_days} {cand_slots}."
             )
-        nec_teachers_by_year[(yr, eff_teacher.id)].append(e)
-
-    for (yr, _tid), group in nec_teachers_by_year.items():
-        if len(group) > 1:
-            tname = group[0].effective_teacher.name
-            secs = ", ".join(f"{g.branch}-{g.semester}{g.section}" for g in group)
-            errors.append(
-                f"NEC teacher conflict for Year {yr} ({nec_day_map[yr]} {nec_slot}): '{tname}' is assigned to "
-                f"multiple simultaneous NEC sections ({secs}). Smallest fix: leave NEC teacher unassigned (activity-based) or assign distinct mentors."
-            )
+        # Activity-based NEC: all faculty can take topic-wise sessions simultaneously,
+        # so NEC neither restricts nor clashes on shared faculty across sections/classes.
 
     return errors
 
@@ -415,14 +498,14 @@ def diagnose_infeasibility(
             section_batch_hours[(sec_key, "B")],
         )
 
-        if entry.subject.type == "LAB":
+        if entry.subject.type == "LAB" and not is_semprof_subject(entry.subject):
             sessions = max(1, hours // 2)
             total_lab_sessions += sessions
             if entry.batch in ("ALL", "A"):
                 section_labs[(sec_key, "A")] += sessions
             if entry.batch in ("ALL", "B"):
                 section_labs[(sec_key, "B")] += sessions
-        elif entry.subject.type == "THEORY":
+        elif entry.subject.type == "THEORY" or is_semprof_subject(entry.subject):
             total_theory_hours += hours
 
         if entry.room_id:
@@ -558,6 +641,7 @@ def audit_schedule(
                 "requirement__subject",
                 "requirement__teacher",
                 "requirement__lab_instructor",
+                "requirement__second_teacher",
                 "requirement__room",
                 "assigned_room",
             ).all()
@@ -609,6 +693,12 @@ def audit_schedule(
         if req.batch and req.batch != "ALL":
             sub_batches_by_sec[(req.branch, req.semester, req.section)].add(req.batch)
 
+    active_ded_labs_by_branch = defaultdict(int)
+    for rm_item in Room.objects.filter(is_active=True):
+        if _is_true_lab_room(rm_item):
+            active_ded_labs_by_branch[(rm_item.branch or "ALL").strip().upper()] += 1
+
+    teacher_names_by_id = {}
     for slot in slots:
         req = slot.requirement
         seen_reqs[req.id] = req
@@ -621,9 +711,10 @@ def audit_schedule(
         if ts == LUNCH_SLOT or ts not in TEACHING_SLOTS:
             lunch_violations.append(f"{req} scheduled in invalid/lunch slot {day} {ts}")
 
-        eff_tid = req.effective_teacher_id
-        if eff_tid is not None:
-            by_teacher[(eff_tid, day, ts)].append(slot)
+        if not req.is_nec_entry:
+            for t_obj in req.all_teachers:
+                by_teacher[(t_obj.id, day, ts)].append(slot)
+                teacher_names_by_id[t_obj.id] = t_obj.name
 
         if room:
             by_room[(room.id, day, ts)].append(slot)
@@ -640,13 +731,23 @@ def audit_schedule(
                 capacity_violations.append(
                     f"Room '{room.room_name}' capacity ({room.capacity}) < required ({req_cap}) for {req} on {day} {ts}"
                 )
-            if req.subject.type == "THEORY" and not room.can_host_theory:
+            if is_semprof_subject(req.subject) and (not room.can_host_theory or _is_true_lab_room(room)):
                 room_type_violations.append(
-                    f"THEORY '{req.subject.name}' in LAB-only room '{room.room_name}' on {day} {ts}"
+                    f"Sem Prof '{req.subject.name}' must be in a Theory classroom, not LAB room '{room.room_name}' on {day} {ts}"
                 )
-            elif req.subject.type == "LAB" and not room.can_host_lab:
+            elif req.subject.type == "THEORY" and (not room.can_host_theory or room.room_type == "LAB"):
                 room_type_violations.append(
-                    f"LAB '{req.subject.name}' in THEORY-only room '{room.room_name}' on {day} {ts}"
+                    f"THEORY '{req.subject.name}' in LAB room '{room.room_name}' on {day} {ts}"
+                )
+            elif req.subject.type == "LAB" and not is_semprof_subject(req.subject) and (
+                not room.can_host_lab
+                or (
+                    not _is_true_lab_room(room)
+                    and active_ded_labs_by_branch.get((req.branch or "").strip().upper(), 0) >= 2
+                )
+            ):
+                room_type_violations.append(
+                    f"LAB '{req.subject.name}' in non-LAB room '{room.room_name}' on {day} {ts}"
                 )
         elif not req.is_nec_entry:
             room_type_violations.append(f"Missing room assignment for {req} on {day} {ts}")
@@ -676,9 +777,9 @@ def audit_schedule(
                 paired_lab_map[(req.branch, req.semester, req.section, day, ts)].append(slot)
                 paired_lab_subjects[(req.branch, req.semester, req.section)].add(req.subject_id)
 
-    for (_tid, day, ts), group in by_teacher.items():
+    for (tid, day, ts), group in by_teacher.items():
         if len(group) > 1:
-            tname = group[0].requirement.effective_teacher.name
+            tname = teacher_names_by_id.get(tid) or group[0].requirement.teacher_display
             desc = ", ".join(
                 f"{g.requirement.branch}-{g.requirement.semester}{g.requirement.section} ({g.requirement.subject.short_code or g.requirement.subject.name})"
                 for g in group
@@ -757,14 +858,68 @@ def audit_schedule(
                 f"{br}-{sem}{sec} ({sub_batch}) has idle mid-day gap(s) on {day}: {gap_names}"
             )
 
-    # NEC Audit
-    if nec_slots_by_year:
+    # NEC Audit (respects teacher-edited PIN_* overrides while preserving auto-NEC checks)
+    pv_audit = settings_obj.active_policy_version or "2026-ODD"
+    nec_pin_rules = list(
+        SchedulingRule.objects.filter(
+            policy_version=pv_audit,
+            is_active=True,
+            rule_type__in=("PIN_DAYS", "PIN_TIME", "PIN_DAY_AND_TIME", "PIN_DAY"),
+        )
+    )
+    auto_nec_years = set()
+    auto_nec_by_year = defaultdict(list)
+    nec_by_branch_sem = defaultdict(list)
+    non_nec_by_bs_day_slot = defaultdict(list)
+    for _yr, yr_list in nec_slots_by_year.items():
+        for sl in yr_list:
+            nec_by_branch_sem[(sl.requirement.branch, sl.requirement.semester)].append(sl)
+    for (_yr, d_k, ts_k), non_list in non_nec_by_year_day_slot.items():
+        for sl in non_list:
+            non_nec_by_bs_day_slot[(sl.requirement.branch, sl.requirement.semester, d_k, ts_k)].append(sl)
+
+    for (br, sem), bs_nec_slots in nec_by_branch_sem.items():
+        yr = get_year_for_semester(sem)
+        seen_bs_slots = {(s.day, s.time_slot) for s in bs_nec_slots}
+        if len(seen_bs_slots) > 1:
+            nec_violations.append(
+                f"{br} Sem {sem} NEC is not synchronized across sections: found {sorted(seen_bs_slots)}."
+            )
+        for s in bs_nec_slots:
+            matching_pins = [
+                r for r in nec_pin_rules
+                if rule_matches_entry(r, s.requirement) and r.strength == "HARD"
+            ]
+            if matching_pins:
+                # Teacher explicitly edited NEC day/time: verify against the teacher rule
+                for pr in matching_pins:
+                    p_days = parse_days_input(pr.allowed_days) if pr.rule_type in ("PIN_DAYS", "PIN_DAY", "PIN_DAY_AND_TIME") else []
+                    p_slots_idx, _ = parse_time_range_to_slot_indices(pr.time_range) if pr.rule_type in ("PIN_TIME", "PIN_DAY_AND_TIME") else ([], False)
+                    if p_days and s.day not in p_days:
+                        nec_violations.append(
+                            f"NEC day mismatch for {br}-{sem}{s.requirement.section}: scheduled {s.day}, expected {p_days}."
+                        )
+                    if p_slots_idx and s.time_slot not in [TEACHING_SLOTS[i] for i in p_slots_idx]:
+                        nec_violations.append(
+                            f"NEC slot mismatch for {br}-{sem}{s.requirement.section}: scheduled {s.time_slot}, expected rule '{pr.time_range}'."
+                        )
+            else:
+                auto_nec_years.add(yr)
+                auto_nec_by_year[yr].append(s)
+
+            for overlap in non_nec_by_bs_day_slot.get((br, sem, s.day, s.time_slot), []):
+                nec_violations.append(
+                    f"Non-NEC class '{overlap.requirement.subject.name}' ({br}-{sem}{overlap.requirement.section}) "
+                    f"overlaps NEC slot ({s.day} {s.time_slot})."
+                )
+
+    if auto_nec_years:
         nec_violations.extend(
             validate_nec_config(
-                nec_day_map, nec_slot, days, active_years=sorted(nec_slots_by_year.keys())
+                nec_day_map, nec_slot, days, active_years=sorted(auto_nec_years)
             )
         )
-    for yr, yr_nec_slots in nec_slots_by_year.items():
+    for yr, yr_nec_slots in auto_nec_by_year.items():
         expected_day = nec_day_map.get(yr)
         seen_day_slots = {(s.day, s.time_slot) for s in yr_nec_slots}
         if len(seen_day_slots) > 1:
@@ -777,12 +932,6 @@ def audit_schedule(
                     f"NEC slot mismatch for {s.requirement.branch}-{s.requirement.semester}{s.requirement.section}: "
                     f"scheduled {s.day} {s.time_slot}, expected {expected_day} {nec_slot}."
                 )
-        for overlap in non_nec_by_year_day_slot.get((yr, expected_day, nec_slot), []):
-            nec_violations.append(
-                f"Non-NEC class '{overlap.requirement.subject.name}' ({overlap.requirement.branch}-"
-                f"{overlap.requirement.semester}{overlap.requirement.section}) overlaps Year {yr} NEC slot "
-                f"({expected_day} {nec_slot})."
-            )
 
     # Paired-Section Lab Audit
     branch_sems_with_labs = sorted({(b, s) for (b, s, _) in paired_lab_subjects.keys()})
@@ -931,11 +1080,13 @@ def _assign_rooms_stage2(
     all_rooms: List[Room],
     locked_room_busy: set,
     settings_obj: Optional[ScheduleSettings] = None,
+    soft_pin_rooms: bool = False,
 ) -> Optional[List[Tuple[int, int, int, int]]]:
     """
     Stage 2 CP-SAT Room Assignment:
     Assigns exact active rooms with zero clashes and sufficient capacity,
-    preserving same-room continuity for 2-hour labs and prioritizing Subject.preferred_room.
+    preserving same-room continuity for 2-hour labs and prioritizing Subject.preferred_room
+    (plus Entry.room when soft_pin_rooms=True).
     """
     settings_obj = settings_obj or ScheduleSettings.get_solo()
     model = cp_model.CpModel()
@@ -948,10 +1099,21 @@ def _assign_rooms_stage2(
         d_idx = sess["d_idx"]
         slots_tuple = sess["slots"]
 
+        # Activity-based NEC leaves all rooms free unless an explicit room is hard-pinned
+        if entry.is_nec_entry and (entry.room is None or soft_pin_rooms):
+            session_room_vars.append((sess, []))
+            continue
+
         elig_rooms, _ = _eligible_rooms_for_entry(
-            entry, theory_rooms, lab_rooms, all_rooms, settings_obj=settings_obj
+            entry,
+            theory_rooms,
+            lab_rooms,
+            all_rooms,
+            settings_obj=settings_obj,
+            ignore_pinned_lock=soft_pin_rooms,
         )
         pref_room_id = entry.subject.preferred_room_id
+        entry_pin_id = entry.room_id if soft_pin_rooms else None
         cand_vars = []
 
         for rm in elig_rooms:
@@ -963,14 +1125,18 @@ def _assign_rooms_stage2(
                 room_occ[(rm.id, d_idx, s_occ)].append(v)
 
             score = 0
+            if entry_pin_id and rm.id == entry_pin_id:
+                score += 500
             if pref_room_id and rm.id == pref_room_id:
                 score += 100
             elif rm.branch.upper() == entry.branch.upper():
                 score += 25
-            if entry.subject.type == "THEORY" and rm.room_type == "THEORY":
-                score += 20
+            if (entry.subject.type == "THEORY" or is_semprof_subject(entry.subject)) and rm.can_host_theory:
+                score += 40 if rm.room_type == "THEORY" else 20
+            elif entry.subject.type == "LAB" and rm.room_type == "LAB":
+                score += 50
             elif entry.subject.type == "PROJECT_WORKSHOP" and rm.can_host_theory:
-                score += 5
+                score += 60 if rm.room_type == "THEORY" else 40
             if entry.semester in (5, 6) and entry.room is None and rm.can_host_theory:
                 # Encourage 3rd-year dynamic borrowing from any free branch classroom
                 score += 10
@@ -1018,6 +1184,8 @@ def solve_global_timetable(
     section: Optional[str] = None,
     include_saturday: Optional[bool] = None,
     time_limit_seconds: float = 12.0,
+    scope_pairs: Optional[List[Tuple[str, int]]] = None,
+    soft_pin_rooms: bool = False,
 ) -> SolveResult:
     """
     Two-Stage Symmetry-Free Google OR-Tools CP-SAT Timetable Solver.
@@ -1057,18 +1225,45 @@ def solve_global_timetable(
         )
 
     is_partial = all(v is not None for v in (branch, semester, section))
+    is_scoped_multi = bool(scope_pairs)
 
     entries_qs = TimetableEntry.objects.select_related(
-        "subject", "teacher", "lab_instructor", "room", "subject__preferred_room"
+        "subject", "teacher", "lab_instructor", "second_teacher", "room", "subject__preferred_room"
     )
-    if is_partial:
+    if is_scoped_multi:
+        from django.db.models import Q
+        q_filter = Q()
+        for br_p, sem_p in scope_pairs:
+            q_filter |= Q(branch=br_p, semester=int(sem_p))
+        entries = list(entries_qs.filter(q_filter))
+        locked_slots = list(
+            ScheduleSlot.objects.select_related(
+                "requirement",
+                "requirement__subject",
+                "requirement__teacher",
+                "requirement__lab_instructor",
+                "requirement__second_teacher",
+                "assigned_room",
+                "requirement__room",
+            ).exclude(
+                **{} if not scope_pairs else {}
+            )
+        )
+        scope_set = {(br_p, int(sem_p)) for br_p, sem_p in scope_pairs}
+        locked_slots = [
+            ls for ls in locked_slots
+            if (ls.requirement.branch, int(ls.requirement.semester)) not in scope_set
+        ]
+    elif is_partial:
         # Solve the full (branch, semester) pair together so paired-section labs stay synchronized
         entries = list(entries_qs.filter(branch=branch, semester=int(semester)))
         locked_slots = list(
             ScheduleSlot.objects.select_related(
                 "requirement",
+                "requirement__subject",
                 "requirement__teacher",
                 "requirement__lab_instructor",
+                "requirement__second_teacher",
                 "assigned_room",
                 "requirement__room",
             ).exclude(
@@ -1093,20 +1288,27 @@ def solve_global_timetable(
     pre_issues: List[str] = []
     for entry in entries:
         _, err = _eligible_rooms_for_entry(
-            entry, theory_rooms, lab_rooms, all_rooms, settings_obj=settings_obj
+            entry,
+            theory_rooms,
+            lab_rooms,
+            all_rooms,
+            settings_obj=settings_obj,
+            ignore_pinned_lock=soft_pin_rooms,
         )
         if err:
             pre_issues.append(err)
-
-    pre_issues.extend(_validate_nec_entries(entries, days, nec_day_map, nec_slot))
-    paired_groups, paired_errors = _validate_paired_labs(entries)
-    pre_issues.extend(paired_errors)
 
     policy_version = ensure_default_policy_version()
     compiled_rules, active_rules, rule_errors = compile_rules_for_entries(
         entries, days, policy_version=policy_version
     )
     pre_issues.extend(rule_errors)
+
+    pre_issues.extend(
+        _validate_nec_entries(entries, days, nec_day_map, nec_slot, compiled_rules=compiled_rules)
+    )
+    paired_groups, paired_errors = _validate_paired_labs(entries)
+    pre_issues.extend(paired_errors)
 
     if pre_issues:
         return SolveResult(
@@ -1120,11 +1322,43 @@ def solve_global_timetable(
     slot_to_idx = {s: i for i, s in enumerate(TEACHING_SLOTS)}
     nec_slot_idx = slot_to_idx[nec_slot]
 
-    # Map academic years that have active NEC classes -> fixed nec_day_idx
+    # Resolve NEC candidate (day, slot) pairs per (branch, semester):
+    # Unpinned NEC keeps existing auto (nec_day_map[yr], nec_slot_idx);
+    # Teacher-edited NEC (PIN_DAYS / PIN_TIME / PIN_DAY_AND_TIME) uses the teacher's day/time!
+    nec_bs_candidates = {}  # (branch, sem) -> (cand_d_idxs, cand_s_idxs, is_auto)
+    for e in entries:
+        if not e.is_nec_entry:
+            continue
+        cr_e = compiled_rules[e.id]
+        yr_e = get_year_for_semester(e.semester)
+        has_pin = (cr_e.allowed_days is not None) or (cr_e.allowed_slots is not None)
+        cand_d = [day_to_idx[d] for d in days if d in cr_e.allowed_days] if cr_e.allowed_days is not None else [day_to_idx[nec_day_map[yr_e]]]
+        cand_s = sorted(cr_e.allowed_slots) if cr_e.allowed_slots is not None else [nec_slot_idx]
+        key_bs = (e.branch, e.semester)
+        if key_bs not in nec_bs_candidates:
+            nec_bs_candidates[key_bs] = (cand_d, cand_s, not has_pin)
+        elif has_pin:
+            prev_d, prev_s, _ = nec_bs_candidates[key_bs]
+            inter_d = [d for d in prev_d if d in cand_d] if cr_e.allowed_days is not None else prev_d
+            inter_s = [s for s in prev_s if s in cand_s] if cr_e.allowed_slots is not None else prev_s
+            nec_bs_candidates[key_bs] = (inter_d or cand_d, inter_s or cand_s, False)
+
     nec_day_idx_by_year = {
         get_year_for_semester(e.semester): day_to_idx[nec_day_map[get_year_for_semester(e.semester)]]
         for e in entries
-        if e.is_nec_entry
+        if e.is_nec_entry and nec_bs_candidates.get((e.branch, e.semester), ([], [], True))[2]
+    }
+    nec_vars_by_bs = defaultdict(list)  # (branch, semester, d_idx, s_idx) -> [nec_vars]
+    nec_entry_vars_by_sec = defaultdict(dict)  # (branch, semester, section) -> {(d_idx, s_idx): var}
+    non_nec_vars_by_bs = defaultdict(list)  # (branch, semester, d_idx, s_idx) -> [non_nec_vars]
+
+    active_branches = sorted({e.branch.upper() for e in entries})
+    branch_lab_room_ids = {
+        br: {r.id for r in (_branch_lab_rooms(lab_rooms, br) or [r for r in lab_rooms if _room_matches_branch(r, br, allow_all=True)])}
+        for br in active_branches
+    }
+    global_lab_pool_ids = {r.id for r in lab_rooms if r.room_type == "LAB"} | {
+        rid for rids in branch_lab_room_ids.values() for rid in rids
     }
 
     # Locked occupancy tables (used when solving a single branch-semester against existing schedules)
@@ -1142,19 +1376,21 @@ def solve_global_timetable(
         s_idx = slot_to_idx.get(ls.time_slot)
         if d_idx is None or s_idx is None:
             continue
-        if ls.requirement.effective_teacher_id is not None:
-            locked_teacher_busy.add((ls.requirement.effective_teacher_id, d_idx, s_idx))
+        if not ls.requirement.is_nec_entry:
+            for tid in ls.requirement.teacher_id_set:
+                locked_teacher_busy.add((tid, d_idx, s_idx))
         rm = ls.room_obj
         if rm:
             locked_room_busy.add((rm.id, d_idx, s_idx))
             locked_total_used[(d_idx, s_idx)] += 1
             rb = (rm.branch or "ALL").strip().upper()
             locked_br_total_used[(rb, d_idx, s_idx)] += 1
-            if rm.can_host_theory and not rm.can_host_lab:
+            if rm.can_host_theory:
                 locked_theory_used[(d_idx, s_idx)] += 1
                 locked_br_theory_used[(rb, d_idx, s_idx)] += 1
-            elif rm.can_host_lab and not rm.can_host_theory:
+            if rm.id in global_lab_pool_ids:
                 locked_lab_used[(d_idx, s_idx)] += 1
+            if rm.id in branch_lab_room_ids.get(rb, set()):
                 locked_br_lab_used[(rb, d_idx, s_idx)] += 1
 
     # ---------------- STAGE 1: TIME-SLOT OPTIMIZATION ----------------
@@ -1199,69 +1435,86 @@ def solve_global_timetable(
     }
 
     for entry in entries:
-        eff_teacher = entry.effective_teacher
+        entry_teachers = entry.all_teachers
+        entry_tids = [t.id for t in entry_teachers]
+        eff_teacher = entry_teachers[0] if entry_teachers else None
         eff_tid = eff_teacher.id if eff_teacher else None
-        t_blocked = _teacher_unavailable_set(eff_teacher) if eff_teacher else set()
+        t_blocked = set()
+        for t_obj in entry_teachers:
+            t_blocked |= _teacher_unavailable_set(t_obj)
         sec_key = (entry.branch, entry.semester, entry.section)
         entry_target_batches = section_sub_batches[sec_key] if entry.batch == "ALL" else [entry.batch]
         yr = get_year_for_semester(entry.semester)
         yr_nec_d_idx = nec_day_idx_by_year.get(yr)
         hours = entry.effective_hours
-        pinned = entry.room
+        pinned = None if soft_pin_rooms else entry.room
         cr = compiled_rules[entry.id]
 
         if entry.is_nec_entry:
-            d_idx = day_to_idx[nec_day_map[yr]]
-            s_idx = nec_slot_idx
-            if (cr.allowed_days is not None and days[d_idx] not in cr.allowed_days) or (
-                cr.allowed_slots is not None and s_idx not in cr.allowed_slots
-            ) or ((days[d_idx], s_idx) in cr.hard_blocked_pairs):
+            cand_d_idxs, cand_s_idxs, _is_auto_nec = nec_bs_candidates[(entry.branch, entry.semester)]
+            auto_d_idx = day_to_idx[nec_day_map[yr]]
+            nec_entry_vars = []
+            for d_idx in cand_d_idxs:
+                day_name = days[d_idx]
+                for s_idx in cand_s_idxs:
+                    if (day_name, s_idx) in cr.hard_blocked_pairs:
+                        continue
+                    slot_name = TEACHING_SLOTS[s_idx]
+                    if (day_name, slot_name) in t_blocked:
+                        continue
+                    if any((tid, d_idx, s_idx) in locked_teacher_busy for tid in entry_tids):
+                        continue
+                    if pinned and (pinned.id, d_idx, s_idx) in locked_room_busy:
+                        continue
+
+                    var = model.NewBoolVar(f"nec_{entry.id}_{d_idx}_{s_idx}")
+                    x_vars[(entry.id, d_idx, s_idx)] = var
+                    nec_entry_vars.append(var)
+                    nec_vars_by_bs[(entry.branch, entry.semester, d_idx, s_idx)].append(var)
+                    nec_entry_vars_by_sec[(entry.branch, entry.semester, entry.section)][(d_idx, s_idx)] = var
+
+                    # Activity-based NEC: all faculty are available across topic sessions and rooms remain free
+                    # unless a specific room was explicitly hard-pinned on the NEC assignment.
+                    if pinned:
+                        pinned_room_occ[(pinned.id, d_idx, s_idx)].append(var)
+                    for sb in entry_target_batches:
+                        sec_batch_occ[(sec_key, sb, d_idx, s_idx)].append(var)
+
+                    if pinned and pinned.can_host_theory:
+                        theory_pool_occ[(d_idx, s_idx)].append(var)
+                        branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
+                    if pinned and pinned.id in branch_lab_room_ids.get(entry.branch.upper(), set()):
+                        lab_pool_occ[(d_idx, s_idx)].append(var)
+                        branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
+                    if pinned:
+                        total_pool_occ[(d_idx, s_idx)].append(var)
+                        branch_total_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
+
+                    soft_nec = (
+                        (20 if d_idx == auto_d_idx else 0)
+                        + (20 if s_idx == nec_slot_idx else 0)
+                        + cr.soft_preferred_days.get(day_name, 0)
+                        + cr.soft_preferred_slots.get(s_idx, 0)
+                        - cr.soft_blocked_pairs.get((day_name, s_idx), 0)
+                    )
+                    if soft_nec:
+                        objective_terms.append(soft_nec * var)
+
+            if not nec_entry_vars:
                 return SolveResult(
                     success=False,
                     status_name="RULE_CONFLICT",
-                    message=f"NEC slot ({days[d_idx]} {nec_slot}) conflicts with a HARD rule on {entry.subject.name}.",
-                    diagnostics=[f"NEC {entry.branch}-{entry.semester}{entry.section} pinned to {days[d_idx]} {nec_slot} violates HARD rule."],
+                    message=f"No valid unblocked slot remains for NEC '{entry.subject.name}' ({entry.branch}-{entry.semester}{entry.section}).",
+                    diagnostics=[f"NEC {entry.branch}-{entry.semester}{entry.section} has 0 valid slots under current teacher/room/policy constraints."],
                 )
-            if eff_tid is not None and (eff_tid, d_idx, s_idx) in locked_teacher_busy:
-                return SolveResult(
-                    success=False,
-                    status_name="PRECHECK_INFEASIBLE",
-                    message=f"NEC teacher '{eff_teacher.name}' is already busy during {days[d_idx]} {nec_slot}.",
-                    diagnostics=[f"Locked schedule conflict for NEC instructor {eff_teacher.name}."],
-                )
-            if pinned and (pinned.id, d_idx, s_idx) in locked_room_busy:
-                return SolveResult(
-                    success=False,
-                    status_name="PRECHECK_INFEASIBLE",
-                    message=f"Pinned room '{pinned.room_name}' is occupied during NEC slot {days[d_idx]} {nec_slot}.",
-                    diagnostics=[f"Room {pinned.room_name} unavailable during NEC."],
-                )
-            var = model.NewBoolVar(f"nec_{entry.id}_{d_idx}_{s_idx}")
-            x_vars[(entry.id, d_idx, s_idx)] = var
-            model.Add(var == 1)
-
-            if eff_tid is not None:
-                teacher_occ[(eff_tid, d_idx, s_idx)].append(var)
-                teacher_day_occ[(eff_tid, d_idx)].append(var)
-            if pinned:
-                pinned_room_occ[(pinned.id, d_idx, s_idx)].append(var)
-            for sb in entry_target_batches:
-                sec_batch_occ[(sec_key, sb, d_idx, s_idx)].append(var)
-
-            if entry.subject.type == "THEORY" or (pinned and pinned.room_type == "THEORY"):
-                theory_pool_occ[(d_idx, s_idx)].append(var)
-                branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
-            elif pinned and pinned.room_type == "LAB":
-                lab_pool_occ[(d_idx, s_idx)].append(var)
-                branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
-            if pinned or eff_tid is not None:
-                total_pool_occ[(d_idx, s_idx)].append(var)
-                branch_total_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
+            model.Add(sum(nec_entry_vars) == 1)
             continue
 
         if entry.session_block_hours == 2:
             num_blocks = max(1, hours // 2)
             is_lab_entry = entry.subject.type == "LAB"
+            is_semprof = is_semprof_subject(entry.subject)
+            uses_lab_pool = is_lab_entry and not is_semprof
             entry_vars = []
             for d_idx, day_name in enumerate(days):
                 if cr.allowed_days is not None and day_name not in cr.allowed_days:
@@ -1274,19 +1527,22 @@ def solve_global_timetable(
                         continue
                     if (day_name, p_idx) in cr.hard_blocked_pairs or (day_name, p_idx + 1) in cr.hard_blocked_pairs:
                         continue
-                    # Hard NEC isolation: no 2-hour block for this year can overlap the year's NEC slot
-                    if yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and nec_slot_idx in (p_idx, p_idx + 1):
+                    # Hard NEC isolation: no 2-hour block can overlap any fixed NEC slot for this branch-sem/auto-year
+                    bs_nec_info = nec_bs_candidates.get((entry.branch, entry.semester))
+                    if bs_nec_info and len(bs_nec_info[0]) == 1 and len(bs_nec_info[1]) == 1:
+                        if d_idx == bs_nec_info[0][0] and bs_nec_info[1][0] in (p_idx, p_idx + 1):
+                            continue
+                    elif yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and nec_slot_idx in (p_idx, p_idx + 1):
                         continue
 
                     s1_name = TEACHING_SLOTS[p_idx]
                     s2_name = TEACHING_SLOTS[p_idx + 1]
                     if (day_name, s1_name) in t_blocked or (day_name, s2_name) in t_blocked:
                         continue
-                    if (eff_tid, d_idx, p_idx) in locked_teacher_busy or (
-                        eff_tid,
-                        d_idx,
-                        p_idx + 1,
-                    ) in locked_teacher_busy:
+                    if any(
+                        (tid, d_idx, p_idx) in locked_teacher_busy or (tid, d_idx, p_idx + 1) in locked_teacher_busy
+                        for tid in entry_tids
+                    ):
                         continue
                     if pinned and (
                         (pinned.id, d_idx, p_idx) in locked_room_busy
@@ -1299,7 +1555,7 @@ def solve_global_timetable(
                     entry_vars.append(var)
                     day_vars.append(var)
 
-                    if not is_lab_entry and not pinned:
+                    if not is_lab_entry and not is_semprof and not pinned:
                         v_th = model.NewBoolVar(f"yth_{entry.id}_{d_idx}_{p_idx}")
                         v_lb = model.NewBoolVar(f"ylb_{entry.id}_{d_idx}_{p_idx}")
                         model.Add(v_th + v_lb == var)
@@ -1308,23 +1564,29 @@ def solve_global_timetable(
                         v_th = v_lb = None
 
                     for s_occ in (p_idx, p_idx + 1):
-                        teacher_occ[(eff_tid, d_idx, s_occ)].append(var)
-                        teacher_day_occ[(eff_tid, d_idx)].append(var)
+                        non_nec_vars_by_bs[(entry.branch, entry.semester, d_idx, s_occ)].append(var)
+                        for tid in entry_tids:
+                            teacher_occ[(tid, d_idx, s_occ)].append(var)
+                            teacher_day_occ[(tid, d_idx)].append(var)
                         if pinned:
                             pinned_room_occ[(pinned.id, d_idx, s_occ)].append(var)
                         for sb in entry_target_batches:
                             sec_batch_occ[(sec_key, sb, d_idx, s_occ)].append(var)
-                        if is_lab_entry or (pinned and pinned.can_host_lab and not pinned.can_host_theory):
+                        if uses_lab_pool or (pinned and pinned.id in branch_lab_room_ids.get(entry.branch.upper(), set())):
                             lab_pool_occ[(d_idx, s_occ)].append(var)
                             branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
-                        elif pinned and pinned.can_host_theory and not pinned.can_host_lab:
+                        if is_semprof or (pinned and pinned.can_host_theory):
                             theory_pool_occ[(d_idx, s_occ)].append(var)
                             branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
-                        elif v_th is not None:
+                        elif not is_lab_entry and not pinned and v_th is not None:
                             theory_pool_occ[(d_idx, s_occ)].append(v_th)
                             lab_pool_occ[(d_idx, s_occ)].append(v_lb)
                             branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(v_th)
                             branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(v_lb)
+                        elif not is_lab_entry and not pinned:
+                            # PROJECT_WORKSHOP unpinned uses Theory classrooms (such as SH1)
+                            theory_pool_occ[(d_idx, s_occ)].append(var)
+                            branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
                         total_pool_occ[(d_idx, s_occ)].append(var)
                         branch_total_pool_occ[(entry.branch.upper(), d_idx, s_occ)].append(var)
 
@@ -1370,12 +1632,16 @@ def solve_global_timetable(
                         continue
                     if (day_name, s_idx) in cr.hard_blocked_pairs:
                         continue
-                    # Hard NEC isolation: no non-NEC class of this year can use (nec_day, nec_slot)
-                    if yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and s_idx == nec_slot_idx:
+                    # Hard NEC isolation: no non-NEC class can overlap resolved NEC slot(s)
+                    bs_nec_info = nec_bs_candidates.get((entry.branch, entry.semester))
+                    if bs_nec_info and len(bs_nec_info[0]) == 1 and len(bs_nec_info[1]) == 1:
+                        if d_idx == bs_nec_info[0][0] and s_idx == bs_nec_info[1][0]:
+                            continue
+                    elif yr_nec_d_idx is not None and d_idx == yr_nec_d_idx and s_idx == nec_slot_idx:
                         continue
                     if (day_name, slot_name) in t_blocked:
                         continue
-                    if (eff_tid, d_idx, s_idx) in locked_teacher_busy:
+                    if any((tid, d_idx, s_idx) in locked_teacher_busy for tid in entry_tids):
                         continue
                     if pinned and (pinned.id, d_idx, s_idx) in locked_room_busy:
                         continue
@@ -1384,9 +1650,11 @@ def solve_global_timetable(
                     x_vars[(entry.id, d_idx, s_idx)] = var
                     entry_vars.append(var)
                     day_vars.append(var)
+                    non_nec_vars_by_bs[(entry.branch, entry.semester, d_idx, s_idx)].append(var)
 
-                    teacher_occ[(eff_tid, d_idx, s_idx)].append(var)
-                    teacher_day_occ[(eff_tid, d_idx)].append(var)
+                    for tid in entry_tids:
+                        teacher_occ[(tid, d_idx, s_idx)].append(var)
+                        teacher_day_occ[(tid, d_idx)].append(var)
                     if pinned:
                         pinned_room_occ[(pinned.id, d_idx, s_idx)].append(var)
                     for sb in entry_target_batches:
@@ -1394,12 +1662,10 @@ def solve_global_timetable(
 
                     if entry.subject.type == "THEORY":
                         sec_theory_occ[(sec_key, d_idx, s_idx)].append(var)
-                    if entry.subject.type == "THEORY" or (
-                        pinned and pinned.can_host_theory and not pinned.can_host_lab
-                    ):
+                    if entry.subject.type == "THEORY" or is_semprof_subject(entry.subject) or (pinned and pinned.can_host_theory):
                         theory_pool_occ[(d_idx, s_idx)].append(var)
                         branch_theory_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
-                    elif pinned and pinned.can_host_lab and not pinned.can_host_theory:
+                    if pinned and pinned.id in branch_lab_room_ids.get(entry.branch.upper(), set()):
                         lab_pool_occ[(d_idx, s_idx)].append(var)
                         branch_lab_pool_occ[(entry.branch.upper(), d_idx, s_idx)].append(var)
                     total_pool_occ[(d_idx, s_idx)].append(var)
@@ -1431,6 +1697,21 @@ def solve_global_timetable(
     for occ_list in teacher_occ.values():
         if len(occ_list) > 1:
             model.Add(sum(occ_list) <= 1)
+
+    # Synchronize paired-section NEC (Sec A == Sec B) and prevent non-NEC overlap when NEC can move across candidates
+    for (br_n, sem_n), (cand_d, cand_s, _) in nec_bs_candidates.items():
+        map_a = nec_entry_vars_by_sec.get((br_n, sem_n, "A"), {})
+        map_b = nec_entry_vars_by_sec.get((br_n, sem_n, "B"), {})
+        for d_idx in cand_d:
+            for s_idx in cand_s:
+                if map_a and map_b and (d_idx, s_idx) in map_a and (d_idx, s_idx) in map_b:
+                    model.Add(map_a[(d_idx, s_idx)] == map_b[(d_idx, s_idx)])
+                n_vars = nec_vars_by_bs.get((br_n, sem_n, d_idx, s_idx), [])
+                nn_vars = non_nec_vars_by_bs.get((br_n, sem_n, d_idx, s_idx), [])
+                if n_vars and nn_vars:
+                    for nv in n_vars:
+                        for nnv in nn_vars:
+                            model.Add(nv + nnv <= 1)
 
     for occ_list in pinned_room_occ.values():
         if len(occ_list) > 1:
@@ -1558,15 +1839,13 @@ def solve_global_timetable(
                         objective_terms.append(-sec_weight * b2b)
 
     # Exact global AND per-branch room-pool capacity per (day, slot)
-    active_branches = sorted({e.branch.upper() for e in entries})
     br_theory_counts = {
         br: len([r for r in theory_rooms if _room_matches_branch(r, br, allow_all=False)])
         or len([r for r in theory_rooms if _room_matches_branch(r, br, allow_all=True)])
         for br in active_branches
     }
     br_lab_counts = {
-        br: len([r for r in lab_rooms if _room_matches_branch(r, br, allow_all=False)])
-        or len([r for r in lab_rooms if _room_matches_branch(r, br, allow_all=True)])
+        br: len(branch_lab_room_ids[br])
         for br in active_branches
     }
     br_all_counts = {
@@ -1578,7 +1857,7 @@ def solve_global_timetable(
     for d_idx in range(num_days):
         for s_idx in range(num_slots):
             t_cap = len(theory_rooms) - locked_theory_used[(d_idx, s_idx)]
-            l_cap = len(lab_rooms) - locked_lab_used[(d_idx, s_idx)]
+            l_cap = len(global_lab_pool_ids) - locked_lab_used[(d_idx, s_idx)]
             all_cap = len(all_rooms) - locked_total_used[(d_idx, s_idx)]
             if theory_pool_occ[(d_idx, s_idx)]:
                 model.Add(sum(theory_pool_occ[(d_idx, s_idx)]) <= max(0, t_cap))
@@ -1597,18 +1876,18 @@ def solve_global_timetable(
                 if branch_total_pool_occ[(br, d_idx, s_idx)]:
                     model.Add(sum(branch_total_pool_occ[(br, d_idx, s_idx)]) <= max(0, ba_cap))
 
-    # Soft teacher daily load cap
+    # Gentle preference against >7 daily hours only (no artificial cap blocking up to 25+ hrs/week)
     teacher_map = {
-        e.effective_teacher_id: e.effective_teacher
+        t.id: t
         for e in entries
-        if e.effective_teacher_id is not None
+        for t in e.all_teachers
     }
     for (tid, d_idx), day_occ in teacher_day_occ.items():
-        cap = teacher_map[tid].max_hours_per_day
+        cap = max(7, int(teacher_map[tid].max_hours_per_day or 7))
         if len(day_occ) > cap:
             excess = model.NewIntVar(0, num_slots, f"t_excess_{tid}_{d_idx}")
             model.Add(excess >= sum(day_occ) - cap)
-            objective_terms.append(-15 * excess)
+            objective_terms.append(-2 * excess)
 
     if objective_terms:
         model.Maximize(sum(objective_terms))
@@ -1667,6 +1946,7 @@ def solve_global_timetable(
         all_rooms=all_rooms,
         locked_room_busy=locked_room_busy,
         settings_obj=settings_obj,
+        soft_pin_rooms=soft_pin_rooms,
     )
 
     if room_assignments is None:
@@ -1693,7 +1973,13 @@ def solve_global_timetable(
 
     try:
         with transaction.atomic():
-            if is_partial:
+            if is_scoped_multi:
+                from django.db.models import Q
+                q_del = Q()
+                for br_p, sem_p in scope_pairs:
+                    q_del |= Q(requirement__branch=br_p, requirement__semester=int(sem_p))
+                ScheduleSlot.objects.filter(q_del).delete()
+            elif is_partial:
                 ScheduleSlot.objects.filter(
                     requirement__branch=branch,
                     requirement__semester=int(semester),
@@ -1703,9 +1989,9 @@ def solve_global_timetable(
             ScheduleSlot.objects.bulk_create(new_slots)
 
             # Automatic strict validation pass — fails loudly & rolls back if any clash exists
-            audit_expected = None if is_partial else entries
-            if is_partial:
-                # Verify newly generated partial scope has exact weekly_slots AND full DB has 0 clashes
+            audit_expected = None if (is_partial or is_scoped_multi) else entries
+            if is_partial or is_scoped_multi:
+                # Verify newly generated scope(s) have exact weekly_slots AND full DB has 0 clashes
                 audit = audit_schedule()
                 partial_counts = defaultdict(int)
                 for sl in new_slots:
@@ -1742,3 +2028,80 @@ def solve_global_timetable(
         audit=audit,
         solver_wall_time=solver.WallTime(),
     )
+
+
+def solve_with_smart_fallback(
+    branch: Optional[str] = None,
+    semester: Optional[int] = None,
+    section: Optional[str] = None,
+    include_saturday: Optional[bool] = None,
+    time_limit_seconds: float = 15.0,
+) -> SolveResult:
+    """
+    Multi-pass zero-clash coordinator solver:
+      1. Direct solve for the target scope (keeping earlier semesters locked).
+      2. If earlier semesters' locked slots block feasibility, jointly re-optimize
+         all active semesters together so every semester fits with 0 clashes.
+      3. If pinned manual rooms still over-constrain joint placement, keep all
+         hard constraints (including 2-teacher labs, zero gaps, NEC, paired labs)
+         and auto-select best-fit same-branch rooms where pins conflicted.
+    """
+    res = solve_global_timetable(
+        branch=branch,
+        semester=semester,
+        section=section,
+        include_saturday=include_saturday,
+        time_limit_seconds=time_limit_seconds,
+    )
+    if res.success or res.status_name in ("VALIDATION_ERROR", "NO_ENTRIES", "INVALID_INFRASTRUCTURE"):
+        return res
+
+    is_partial = all(v is not None for v in (branch, semester, section))
+    active_pairs = sorted(
+        {
+            (b, int(s))
+            for b, s in ScheduleSlot.objects.values_list(
+                "requirement__branch", "requirement__semester"
+            ).distinct()
+        }
+    )
+    if is_partial:
+        target_pair = (branch, int(semester))
+        if target_pair not in active_pairs:
+            active_pairs.append(target_pair)
+        active_pairs.sort()
+
+        if len(active_pairs) > 1:
+            joint_res = solve_global_timetable(
+                include_saturday=include_saturday,
+                time_limit_seconds=max(20.0, time_limit_seconds),
+                scope_pairs=active_pairs,
+                soft_pin_rooms=False,
+            )
+            if joint_res.success:
+                scope_lbl = ", ".join(f"{b}-Sem{s}" for b, s in active_pairs)
+                joint_res.message = (
+                    f"{joint_res.message} Re-optimized earlier semester schedules jointly "
+                    f"({scope_lbl}) so all active semesters fit with 0 clashes."
+                )
+                return joint_res
+
+    target_scopes = active_pairs if (is_partial and len(active_pairs) >= 1) else None
+    soft_room_res = solve_global_timetable(
+        branch=None if target_scopes else branch,
+        semester=None if target_scopes else semester,
+        section=None if target_scopes else section,
+        include_saturday=include_saturday,
+        time_limit_seconds=max(20.0, time_limit_seconds),
+        scope_pairs=target_scopes,
+        soft_pin_rooms=True,
+    )
+    if soft_room_res.success:
+        soft_room_res.message = (
+            f"{soft_room_res.message} Auto-selected best-fit same-branch rooms where "
+            f"pinned rooms conflicted (all hard constraints & 2-teacher labs preserved)."
+        )
+        return soft_room_res
+
+    return res
+

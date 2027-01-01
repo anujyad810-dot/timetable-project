@@ -147,6 +147,47 @@ SUBJECTS_DATA = [
     ("CSE", 7, "CSE7-INT", "Summer Internship Project - III Evaluation", "Internship", "PROJECT_WORKSHOP", 2, 2, None, False),
     ("CSE", 7, "CSE7-NEC", "Novel Engaging Course", "NEC-MITDU", "PROJECT_WORKSHOP", 1, 1, None, True),
 
+    # ================= CSE — 2nd Semester (Year 1, Even) =================
+    ("CSE", 2, "15261201", "Computer System & Organization", "CSO", "THEORY", 3, 1, None, False),
+    ("CSE", 2, "15261202", "Object Oriented Programming", "OOP", "THEORY", 3, 1, None, False),
+    ("CSE", 2, "15261203", "Computer Graphics", "CG", "THEORY", 3, 1, None, False),
+    ("CSE", 2, "15261204", "Operating System", "OS", "THEORY", 3, 1, None, False),
+    ("CSE", 2, "15261205", "Basic Electrical & Electronics Engineering", "BEEE", "THEORY", 3, 1, None, False),
+    ("CSE", 2, "15261206", "Computer Graphics & Modelling Lab", "CGM Lab", "LAB", 2, 2, None, False),
+    ("CSE", 2, "15261207", "Object Oriented Programming Lab", "OOP Lab", "LAB", 2, 2, None, False),
+    ("CSE", 2, "15261208", "Electrical & Electronics Engineering Lab", "BEEE Lab", "LAB", 2, 2, None, False),
+    ("CSE", 2, "15261209", "Universal Human Values", "UHV", "THEORY", 2, 1, None, False),
+    ("CSE", 2, "15261210", "Semester Proficiency", "Sem Prof", "PROJECT_WORKSHOP", 1, 1, None, False),
+    ("CSE", 2, "15261211", "Micro Project-II", "Micro Proj", "PROJECT_WORKSHOP", 2, 2, None, False),
+    ("CSE", 2, "15261212", "Sustainability & Environmental Science", "SES", "THEORY", 2, 1, None, False),
+    ("CSE", 2, "CSE2-NEC", "Novel Engaging Course (Activity Based Learning)", "NEC", "PROJECT_WORKSHOP", 1, 1, None, True),
+
+    # ================= CSE — 4th Semester (Year 2, Even) =================
+    ("CSE", 4, "15252201", "Discrete Structure", "DS (Discrete)", "THEORY", 3, 1, None, False),
+    ("CSE", 4, "15252202", "Networking with TCP/IP", "TCP/IP", "THEORY", 3, 1, None, False),
+    ("CSE", 4, "15252203", "Design & Analysis of Algorithm", "DAA", "THEORY", 3, 1, None, False),
+    ("CSE", 4, "15252204", "Automata Theory", "AT", "THEORY", 3, 1, None, False),
+    ("CSE", 4, "15252205", "Data Science", "Data Science", "THEORY", 3, 1, None, False),
+    ("CSE", 4, "15252206", "Data Science Lab", "DS Lab", "LAB", 2, 2, None, False),
+    ("CSE", 4, "15252207", "Design & Analysis of Algorithm Lab", "DAA Lab", "LAB", 2, 2, None, False),
+    ("CSE", 4, "15252208", "Competitive Programming", "CP Lab", "LAB", 2, 2, None, False),
+    ("CSE", 4, "15252209", "Indian Knowledge System", "IKS", "THEORY", 2, 1, None, False),
+    ("CSE", 4, "15252210", "Semester Proficiency", "Sem Prof", "PROJECT_WORKSHOP", 1, 1, None, False),
+    ("CSE", 4, "15252211", "Macro Project-II", "Macro Proj", "PROJECT_WORKSHOP", 2, 2, None, False),
+    ("CSE", 4, "15252212", "Project Management, Economics & Financing", "PMEF", "THEORY", 3, 1, None, False),
+    ("CSE", 4, "CSE4-NEC", "Novel Engaging Course (Activity Based Learning)", "NEC", "PROJECT_WORKSHOP", 1, 1, None, True),
+
+    # ================= CSE — 6th Semester (Year 3, Even) =================
+    ("CSE", 6, "15243201", "Digital Image Processing", "DIP", "THEORY", 3, 1, None, False),
+    ("CSE", 6, "15243202", "Cryptography and Network Security", "CNS", "THEORY", 3, 1, None, False),
+    ("CSE", 6, "15243203", "Cloud Computing & Virtualization", "CCV", "THEORY", 3, 1, None, False),
+    ("CSE", 6, "15243204", "Digital Image Processing Lab", "DIP Lab", "LAB", 2, 2, None, False),
+    ("CSE", 6, "15243205", "Cloud Computing Lab", "CC Lab", "LAB", 2, 2, None, False),
+    ("CSE", 6, "15243206", "Semester Proficiency", "Sem Prof", "PROJECT_WORKSHOP", 1, 1, None, False),
+    ("CSE", 6, "15243208", "Professional Skills & Competencies", "PSC", "LAB", 2, 2, None, False),
+    ("CSE", 6, "15243209", "Capstone Project", "Capstone", "PROJECT_WORKSHOP", 2, 2, None, False),
+    ("CSE", 6, "15243210", "Disaster Management and Preparedness", "DMP", "THEORY", 2, 1, None, False),
+
     # ================= CSD — 1st Semester (Year 1) =================
     ("CSD", 1, "29261101", "Virtual Design & Graphics", "VDG", "THEORY", 3, 1, None, False),
     ("CSD", 1, "29261102", "Computer Programming", "CP", "THEORY", 3, 1, None, False),
@@ -379,6 +420,8 @@ def seed_all(reset: bool = False, include_mappings: bool = False):
         settings_obj.nec_day_by_year = default_nec_day_by_year()
     if not settings_obj.nec_time_slot:
         settings_obj.nec_time_slot = DEFAULT_NEC_TIME_SLOT
+    if not settings_obj.teacher_max_weekly_hours:
+        settings_obj.teacher_max_weekly_hours = 25
     settings_obj.save()
 
     btech, _ = Program.objects.get_or_create(name="B.Tech")
@@ -410,7 +453,7 @@ def seed_all(reset: bool = False, include_mappings: bool = False):
                 "designation": designation,
                 "department": dept,
                 "phone": phone,
-                "max_hours_per_day": 6,
+                "max_hours_per_day": 7,
             },
         )
 

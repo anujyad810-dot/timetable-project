@@ -27,6 +27,7 @@ from .rule_engine import (
     parse_days_input,
     parse_time_range_to_slot_indices,
 )
+from .schedule_config import supports_second_lab_teacher
 from .sync import sync_branch_semester_to_sections
 
 RED_FILL = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
@@ -681,7 +682,7 @@ def build_template_01_allocations(branch: str, semester: int) -> bytes:
 
     entries = list(
         TimetableEntry.objects.filter(branch=branch, semester=int(semester))
-        .select_related("subject", "teacher", "lab_instructor", "room")
+        .select_related("subject", "teacher", "lab_instructor", "second_teacher", "room")
         .order_by("section", "subject__type", "subject__code")
     )
     if entries:
@@ -930,12 +931,13 @@ def build_preview_workspace_from_db(branch: str, semester: int) -> Dict[str, Any
     allocations = []
     entries = list(
         TimetableEntry.objects.filter(branch=branch, semester=int(semester))
-        .select_related("subject", "teacher", "lab_instructor", "room", "subject__preferred_room")
+        .select_related("subject", "teacher", "lab_instructor", "second_teacher", "room", "subject__preferred_room")
         .order_by("section", "subject__type", "subject__code")
     )
     if entries:
         for idx, e in enumerate(entries, start=1):
             eff_t = e.effective_teacher
+            t2 = e.second_teacher if (e.subject.type == "LAB" and e.second_teacher_id) else None
             allocations.append({
                 "row_num": idx,
                 "section": e.section,
@@ -946,6 +948,8 @@ def build_preview_workspace_from_db(branch: str, semester: int) -> Dict[str, Any
                 "is_nec": bool(e.is_nec_entry),
                 "teacher_id": eff_t.teacher_code if eff_t else "",
                 "teacher_name": eff_t.name if eff_t else "Activity Based (NEC)",
+                "second_teacher_id": t2.teacher_code if t2 else "",
+                "second_teacher_name": t2.name if t2 else "",
                 "weekly_slots": int(e.effective_hours),
                 "is_lab": bool(e.subject.type == "LAB"),
                 "duration_slots": int(e.session_block_hours),
@@ -971,6 +975,8 @@ def build_preview_workspace_from_db(branch: str, semester: int) -> Dict[str, Any
                     "is_nec": bool(s.is_nec),
                     "teacher_id": "",
                     "teacher_name": "Activity Based (NEC)" if s.is_nec else "",
+                    "second_teacher_id": "",
+                    "second_teacher_name": "",
                     "weekly_slots": int(s.weekly_lectures),
                     "is_lab": is_lab,
                     "duration_slots": int(max(2, s.session_duration) if is_lab else max(1, s.session_duration)),
@@ -1066,14 +1072,16 @@ def validate_four_templates(
         for t in Teacher.objects.all()
         if t.teacher_code
     }
-    db_subjects_scope = {
-        s.code.strip().upper(): s
-        for s in Subject.objects.filter(branch__name=branch, semester_id=int(semester))
-    }
-    db_subjects_any = {
-        s.code.strip().upper(): s
-        for s in Subject.objects.filter(semester_id=int(semester))
-    }
+    db_subjects_scope = {}
+    for s in Subject.objects.filter(branch__name=branch, semester_id=int(semester)):
+        db_subjects_scope[s.code.strip().upper()] = s
+        if s.short_code:
+            db_subjects_scope.setdefault(s.short_code.strip().upper(), s)
+    db_subjects_any = {}
+    for s in Subject.objects.filter(semester_id=int(semester)):
+        db_subjects_any[s.code.strip().upper()] = s
+        if s.short_code:
+            db_subjects_any.setdefault(s.short_code.strip().upper(), s)
     section_size = int(workspace.get("section_size") or 60)
     lab_batch_size = int(workspace.get("lab_batch_size") or 35)
 
@@ -1232,6 +1240,7 @@ def validate_four_templates(
                 scode = _clean_str(row.get("subject_code"))
                 sname = _clean_str(row.get("subject_name"))
                 tid = _clean_str(row.get("teacher_id"))
+                t2_id = _clean_str(row.get("second_teacher_id"))
                 pref_room = _clean_str(row.get("preferred_room"))
                 row_errs = []
 
@@ -1299,6 +1308,14 @@ def validate_four_templates(
                 elif not is_nec:
                     row_errs.append("teacher_id is required for non-NEC allocations.")
 
+                t2_obj = None
+                if t2_id and is_lab and supports_second_lab_teacher(branch, semester):
+                    t2_obj = db_teachers_by_code.get(t2_id.upper())
+                    if not t2_obj:
+                        row_errs.append(f"Unknown second_teacher_id '{t2_id}' — not found in database.")
+                    elif t_obj and t2_obj.id == t_obj.id:
+                        t2_obj = None
+
                 if pref_room:
                     rm_info = _resolve_room_dict(pref_room, room_map)
                     if not rm_info:
@@ -1338,6 +1355,8 @@ def validate_four_templates(
                         "is_nec": is_nec,
                         "teacher_id": t_obj.teacher_code if t_obj else "",
                         "teacher_name": t_obj.name if t_obj else "Activity Based (NEC)",
+                        "second_teacher_id": t2_obj.teacher_code if t2_obj else "",
+                        "second_teacher_name": t2_obj.name if t2_obj else "",
                         "weekly_slots": w_slots,
                         "is_lab": is_lab,
                         "duration_slots": d_slots,
@@ -1431,8 +1450,19 @@ def validate_preview_workspace(branch: str, semester: int, workspace: Dict[str, 
     """Re-validates all inline edits inside the Preview & Edit workspace before committing."""
     errors: List[str] = []
     db_teachers = {t.teacher_code.strip().upper(): t for t in Teacher.objects.all() if t.teacher_code}
-    db_subjs = {s.code.strip().upper(): s for s in Subject.objects.filter(branch__name=branch, semester_id=int(semester))}
-    db_subjs_any = {s.code.strip().upper(): s for s in Subject.objects.filter(semester_id=int(semester))}
+    db_subjs = {}
+    db_subjs_set = set()
+    for s in Subject.objects.filter(branch__name=branch, semester_id=int(semester)):
+        db_subjs[s.code.strip().upper()] = s
+        db_subjs_set.add(s.code.strip().upper())
+        if s.short_code:
+            db_subjs.setdefault(s.short_code.strip().upper(), s)
+            db_subjs_set.add(s.short_code.strip().upper())
+    db_subjs_any = {}
+    for s in Subject.objects.filter(semester_id=int(semester)):
+        db_subjs_any[s.code.strip().upper()] = s
+        if s.short_code:
+            db_subjs_any.setdefault(s.short_code.strip().upper(), s)
 
     sec_size = int(workspace.get("section_size") or 60)
     lab_size = int(workspace.get("lab_batch_size") or 35)
@@ -1468,6 +1498,8 @@ def validate_preview_workspace(branch: str, semester: int, workspace: Dict[str, 
             errors.append(f"[Allocations] Row {idx}: Unknown subject_code '{scode}'.")
         else:
             alloc_codes.add(subj.code.upper())
+            if subj.short_code:
+                alloc_codes.add(subj.short_code.strip().upper())
 
         is_nec = bool(a.get("is_nec") or (subj and subj.is_nec) or "NEC" in scode.upper())
         if tid:
@@ -1478,6 +1510,17 @@ def validate_preview_workspace(branch: str, semester: int, workspace: Dict[str, 
                 a["teacher_name"] = t_obj.name
         elif not is_nec:
             errors.append(f"[Allocations] Row {idx} ({scode}): teacher_id is required for non-NEC subjects.")
+
+        t2_id = _clean_str(a.get("second_teacher_id"))
+        if t2_id and is_lab and supports_second_lab_teacher(branch, semester):
+            t2_obj = db_teachers.get(t2_id.upper())
+            if not t2_obj:
+                errors.append(f"[Allocations] Row {idx}: Unknown second_teacher_id '{t2_id}'.")
+            else:
+                a["second_teacher_name"] = t2_obj.name
+        else:
+            a["second_teacher_id"] = ""
+            a["second_teacher_name"] = ""
 
         if w <= 0 or d not in (1, 2):
             errors.append(f"[Allocations] Row {idx} ({scode}): Invalid weekly_slots ({w}) or duration_slots ({d}).")
@@ -1515,7 +1558,7 @@ def validate_preview_workspace(branch: str, semester: int, workspace: Dict[str, 
             errors.append(f"[Constraints] Row {idx}: Invalid section '{sec}'.")
         if rtype not in VALID_RULE_TYPES:
             errors.append(f"[Constraints] Row {idx}: Invalid rule_type '{rtype}'.")
-        if scode.upper() != "ALL" and scode.upper() not in alloc_codes and scode.upper() not in db_subjs:
+        if scode.upper() != "ALL" and scode.upper() not in alloc_codes and scode.upper() not in db_subjs_set:
             errors.append(f"[Constraints] Row {idx}: Unknown subject_code '{scode}'.")
         if strength not in ("HARD", "SOFT"):
             errors.append(f"[Constraints] Row {idx}: Invalid strength '{strength}'.")
@@ -1619,10 +1662,18 @@ def commit_preview_workspace(branch: str, semester: int, workspace: Dict[str, An
         subj.save()
 
         t_obj = teachers_by_code.get(a["teacher_id"].upper()) if a.get("teacher_id") else None
+        t2_obj = (
+            teachers_by_code.get(a["second_teacher_id"].upper())
+            if (a.get("second_teacher_id") and a.get("is_lab") and supports_second_lab_teacher(branch, semester))
+            else None
+        )
+        if t_obj and t2_obj and t2_obj.id == t_obj.id:
+            t2_obj = None
         rm_obj = room_objs.get(a["preferred_room"].upper()) if a.get("preferred_room") else None
         grouped_by_subj[subj.id][a["section"]] = {
             "subj": subj,
             "teacher": t_obj,
+            "second_teacher": t2_obj,
             "room": rm_obj,
             "weekly_slots": int(a["weekly_slots"]),
             "paired_section_sync": bool(a.get("paired_section_sync", True)),
@@ -1637,6 +1688,7 @@ def commit_preview_workspace(branch: str, semester: int, workspace: Dict[str, An
                 semester=int(semester),
                 subject=d["subj"],
                 teacher=d["teacher"],
+                second_teacher=d.get("second_teacher"),
                 room=d["room"],
                 room_sec_b=None if d["subj"].type == "LAB" else d["room"],
                 section_scope="ALL",
@@ -1652,12 +1704,14 @@ def commit_preview_workspace(branch: str, semester: int, workspace: Dict[str, An
             db = sec_map.get("B")
             primary = da or db
             scope = "ALL" if (has_a and has_b) else ("A" if has_a else "B")
+            shared_t2 = (da or {}).get("second_teacher") or (db or {}).get("second_teacher")
             BranchSemesterAssignment.objects.create(
                 branch=branch,
                 semester=int(semester),
                 subject=primary["subj"],
                 teacher=primary["teacher"],
                 teacher_sec_b=(db["teacher"] if (da and db and db["teacher"] != da["teacher"]) else None),
+                second_teacher=shared_t2,
                 room=da["room"] if da else None,
                 room_sec_b=db["room"] if db else None,
                 section_scope=scope,

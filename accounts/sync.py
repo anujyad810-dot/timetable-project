@@ -21,7 +21,7 @@ def backfill_legacy_assignments() -> int:
     }
 
     legacy_by_bs = defaultdict(list)
-    for entry in TimetableEntry.objects.filter(batch="ALL").select_related("subject", "teacher", "lab_instructor", "room"):
+    for entry in TimetableEntry.objects.filter(batch="ALL").select_related("subject", "teacher", "lab_instructor", "second_teacher", "room"):
         if (entry.branch, entry.semester, entry.subject_id) not in existing_bsa:
             legacy_by_bs[(entry.branch, entry.semester, entry.subject_id)].append(entry)
 
@@ -44,6 +44,7 @@ def backfill_legacy_assignments() -> int:
                 "teacher": primary.teacher,
                 "teacher_sec_b": (sec_b.teacher if (sec_a and sec_b and sec_b.teacher_id != sec_a.teacher_id) else None),
                 "lab_instructor": sec_b.lab_instructor if sec_b else primary.lab_instructor,
+                "second_teacher": primary.second_teacher,
                 "room": sec_a.room if sec_a else None,
                 "room_sec_b": sec_b.room if sec_b else None,
                 "section_scope": scope,
@@ -85,7 +86,7 @@ def sync_branch_semester_to_sections(
     for Section A (room) and Section B (room_sec_b).
     """
     qs = BranchSemesterAssignment.objects.select_related(
-        "subject", "teacher", "teacher_sec_b", "lab_instructor", "room", "room_sec_b"
+        "subject", "teacher", "teacher_sec_b", "lab_instructor", "second_teacher", "room", "room_sec_b"
     )
     if branch is not None:
         qs = qs.filter(branch=branch)
@@ -112,6 +113,13 @@ def sync_branch_semester_to_sections(
                 sec_teacher = a.teacher_sec_b or a.teacher
                 sec_room = a.room_sec_b
 
+            eff_tid = co_instructor.id if (co_instructor and a.subject.type == "LAB") else (sec_teacher.id if sec_teacher else None)
+            sec_second_teacher = (
+                a.second_teacher
+                if (a.subject.type == "LAB" and a.second_teacher_id and a.second_teacher_id != eff_tid)
+                else None
+            )
+
             TimetableEntry.objects.update_or_create(
                 branch=a.branch,
                 semester=a.semester,
@@ -121,6 +129,7 @@ def sync_branch_semester_to_sections(
                 defaults={
                     "teacher": sec_teacher,
                     "lab_instructor": co_instructor,
+                    "second_teacher": sec_second_teacher,
                     "room": sec_room,
                     "weekly_hours": a.weekly_hours,
                     "paired_section_sync": a.paired_section_sync,

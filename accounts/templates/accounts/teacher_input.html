@@ -114,6 +114,8 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
             {% endfor %}
         {% endif %}
 
+        {% include 'accounts/_ai_advisor_panel.html' %}
+
         {% if upload_errors %}
         <div class="err-list">
             <h4>Upload Validation Errors (No Partial Data Saved)</h4>
@@ -327,7 +329,7 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
 
         <!-- Existing Single-Input Manual Editor (Preserved) -->
         <div class="workflow-card" style="margin-top:24px;">
-            <details class="manual-box">
+            <details class="manual-box" {% if allow_second_lab_teacher %}open{% endif %}>
                 <summary>Manual Single-Input Assignment &amp; Saved Mappings ({{ entries|length }} entries)</summary>
                 <form method="post" style="margin-top:16px;">
                     {% csrf_token %}
@@ -340,7 +342,8 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
                                 <option value="{{ sub.id }}"
                                     data-type="{{ sub.type }}"
                                     data-hours="{{ sub.weekly_lectures }}"
-                                    data-is-nec="{{ sub.is_nec|yesno:'true,false' }}">
+                                    data-is-nec="{{ sub.is_nec|yesno:'true,false' }}"
+                                    data-is-semprof="{% if 'SEMPROF' in sub.short_code|upper|cut:' ' or 'SEMESTER PROFICIENCY' in sub.name|upper %}true{% else %}false{% endif %}">
                                     {{ sub.code }} — {{ sub.name }} ({{ sub.type }}, {{ sub.weekly_lectures }}h){% if sub.is_nec %} [NEC]{% endif %}
                                 </option>
                                 {% endfor %}
@@ -364,6 +367,18 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
                                 {% endfor %}
                             </select>
                         </div>
+                        {% if allow_second_lab_teacher %}
+                        <div class="select-card" id="ti_second_teacher_card" style="display:none; border:1px solid #38bdf8;">
+                            <h4>Second Lab Teacher (Optional &mdash; Both Sec A &amp; B)</h4>
+                            <select name="second_teacher_id" id="ti_second_teacher">
+                                <option value="">None &mdash; Single Teacher (Default)</option>
+                                {% for t in teachers %}
+                                <option value="{{ t.id }}">[{{ t.teacher_code }}] {{ t.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <small>Optional co-teacher for LAB sessions; applies alongside Primary Teacher to both Section A &amp; Section B.</small>
+                        </div>
+                        {% endif %}
                         {% if is_third_year %}
                         <div class="select-card">
                             <h4>Room Allocation (3rd Year Automatic)</h4>
@@ -410,7 +425,7 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
                         <thead>
                             <tr>
                                 <th>Code</th><th>Subject</th><th>Type</th><th>Block</th><th>Primary Teacher</th>
-                                <th>Sec B Teacher / Co-Inst</th><th>Room (Sec A)</th><th>Room (Sec B)</th><th>Hrs/Wk</th><th>Action</th>
+                                <th>{% if allow_second_lab_teacher %}Lab Teachers / Mode{% else %}Sec B Teacher / Co-Inst{% endif %}</th><th>Room (Sec A)</th><th>Room (Sec B)</th><th>Hrs/Wk</th><th>Action</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -421,7 +436,21 @@ details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; 
                                 <td>{{ entry.subject.type }}</td>
                                 <td>{{ entry.subject.session_duration }} hr</td>
                                 <td>{% if entry.teacher %}[{{ entry.teacher.teacher_code }}] {{ entry.teacher.name }}{% else %}Activity Based{% endif %}</td>
-                                <td>{% if entry.teacher_sec_b %}[{{ entry.teacher_sec_b.teacher_code }}] {{ entry.teacher_sec_b.name }}{% elif entry.lab_instructor %}[{{ entry.lab_instructor.teacher_code }}] {{ entry.lab_instructor.name }}{% else %}Shared{% endif %}</td>
+                                <td>
+                                    {% if entry.has_two_lab_teachers %}
+                                        <span style="display:inline-block; background:#dcfce7; color:#166534; border:1px solid #86efac; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700; margin-bottom:3px;">2 Teachers (Both Sec A &amp; B)</span><br>
+                                        + [{{ entry.second_teacher.teacher_code }}] {{ entry.second_teacher.name }}
+                                    {% elif entry.subject.type == "LAB" %}
+                                        <span style="display:inline-block; background:#e0f2fe; color:#075985; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700;">1 Teacher (Default)</span>
+                                        {% if entry.lab_instructor %}<br>Sec B: [{{ entry.lab_instructor.teacher_code }}] {{ entry.lab_instructor.name }}{% endif %}
+                                    {% elif entry.teacher_sec_b %}
+                                        [{{ entry.teacher_sec_b.teacher_code }}] {{ entry.teacher_sec_b.name }}
+                                    {% elif entry.lab_instructor %}
+                                        [{{ entry.lab_instructor.teacher_code }}] {{ entry.lab_instructor.name }}
+                                    {% else %}
+                                        Shared
+                                    {% endif %}
+                                </td>
                                 <td>{{ entry.room.room_name|default:"Auto (OR-Tools)" }}</td>
                                 <td>{{ entry.room_sec_b.room_name|default:"Auto (OR-Tools)" }}</td>
                                 <td>{{ entry.effective_hours }}</td>
@@ -457,6 +486,7 @@ function updateTeacherInputFields() {
     var opt = sel.options[sel.selectedIndex];
     if (!opt || !opt.value) return;
     var isNec = opt.getAttribute('data-is-nec') === 'true';
+    var isSemprof = opt.getAttribute('data-is-semprof') === 'true';
     var stype = opt.getAttribute('data-type');
     var hrs = opt.getAttribute('data-hours');
 
@@ -477,15 +507,27 @@ function updateTeacherInputFields() {
     var roomBSel = document.getElementById('ti_room_b');
     var roomBBlank = document.getElementById('ti_room_b_blank');
     if (roomALbl && roomBSel && roomBBlank) {
-        if (stype === 'LAB') {
+        if (stype === 'LAB' && !isSemprof) {
             roomALbl.textContent = 'Shared Lab Room (Sec A & B)';
             roomBSel.value = '';
             roomBSel.disabled = true;
             roomBBlank.textContent = 'Shared Lab Pool (Auto-Assigned)';
         } else {
-            roomALbl.textContent = 'Room — Section A (Classroom)';
+            roomALbl.textContent = isSemprof ? 'Room — Section A (Theory Classroom)' : 'Room — Section A (Classroom)';
             roomBSel.disabled = false;
             roomBBlank.textContent = 'Auto-Assign Optimal Room (OR-Tools)';
+        }
+    }
+    var secondCard = document.getElementById('ti_second_teacher_card');
+    var secondSel = document.getElementById('ti_second_teacher');
+    if (secondCard && secondSel) {
+        if (stype === 'LAB') {
+            secondCard.style.display = 'block';
+            secondSel.disabled = false;
+        } else {
+            secondCard.style.display = 'none';
+            secondSel.value = '';
+            secondSel.disabled = true;
         }
     }
     if (hrs) {

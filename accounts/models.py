@@ -45,7 +45,10 @@ class Teacher(models.Model):
     department = models.CharField(max_length=100, null=True, blank=True)
     email = models.EmailField(max_length=120, null=True, blank=True)
     phone = models.CharField(max_length=30, null=True, blank=True)
-    max_hours_per_day = models.PositiveIntegerField(default=5)
+    max_hours_per_day = models.PositiveIntegerField(
+        default=7,
+        help_text="Soft daily preference up to 7 slots/day; weekly capacity supports up to 25+ hrs/week with no hard load cap.",
+    )
     unavailable_slots = models.JSONField(default=list, blank=True)
 
     class Meta:
@@ -255,6 +258,10 @@ class ScheduleSettings(models.Model):
     )
     include_saturday = models.BooleanField(default=False)
     max_labs_per_day = models.PositiveIntegerField(default=1)
+    teacher_max_weekly_hours = models.PositiveIntegerField(
+        default=25,
+        help_text="Reference max weekly teaching load per faculty member in hours (displayed in Admin Panel; solver imposes no hard weekly cap).",
+    )
     section_size = models.PositiveIntegerField(
         default=60,
         help_text="Default student strength per section for Theory classrooms.",
@@ -325,6 +332,14 @@ class BranchSemesterAssignment(models.Model):
         related_name="branch_lab_assistants",
         help_text="Optional Section B / co-instructor to prevent simultaneous lab teacher clashes.",
     )
+    second_teacher = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="branch_second_lab_teachers",
+        help_text="Optional second teacher co-teaching a lab across both Section A and Section B.",
+    )
     room = models.ForeignKey(
         Room,
         on_delete=models.SET_NULL,
@@ -364,8 +379,19 @@ class BranchSemesterAssignment(models.Model):
     def effective_hours(self):
         return self.weekly_hours if self.weekly_hours is not None else self.subject.weekly_lectures
 
+    @property
+    def has_two_lab_teachers(self):
+        return bool(
+            self.subject.type == "LAB"
+            and self.teacher_id
+            and self.second_teacher_id
+            and self.second_teacher_id != self.teacher_id
+        )
+
     def __str__(self):
         t_label = self.teacher.name if self.teacher else "Activity Based"
+        if self.has_two_lab_teachers:
+            t_label = f"{t_label} + {self.second_teacher.name}"
         return f"{self.branch}-Sem{self.semester} | {self.subject.short_code or self.subject.code} ({t_label})"
 
 
@@ -396,6 +422,14 @@ class TimetableEntry(models.Model):
         blank=True,
         related_name="lab_instructor_entries",
         help_text="Optional separate lab instructor/assistant for paired-section labs.",
+    )
+    second_teacher = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="second_teacher_entries",
+        help_text="Optional second teacher co-teaching this lab across both Section A and Section B.",
     )
     room = models.ForeignKey(
         Room,
@@ -451,6 +485,36 @@ class TimetableEntry(models.Model):
         return self.teacher_id
 
     @property
+    def all_teachers(self):
+        """Returns [primary_teacher] or [primary_teacher, second_teacher] for two-teacher labs."""
+        teachers = []
+        primary = self.effective_teacher
+        if primary:
+            teachers.append(primary)
+        if (
+            self.subject.type == "LAB"
+            and self.second_teacher_id
+            and self.second_teacher_id != (primary.id if primary else None)
+        ):
+            teachers.append(self.second_teacher)
+        return teachers
+
+    @property
+    def teacher_id_set(self):
+        return {t.id for t in self.all_teachers}
+
+    @property
+    def has_two_lab_teachers(self):
+        return len(self.all_teachers) >= 2 and self.subject.type == "LAB"
+
+    @property
+    def teacher_display(self):
+        ts = self.all_teachers
+        if not ts:
+            return "Activity Based"
+        return " + ".join(t.name for t in ts)
+
+    @property
     def is_nec_entry(self):
         return bool(
             self.subject.is_nec
@@ -459,7 +523,7 @@ class TimetableEntry(models.Model):
         )
 
     def __str__(self):
-        t_label = self.effective_teacher.name if self.effective_teacher else "Activity Based"
+        t_label = self.teacher_display
         return (
             f"{self.branch}-{self.semester}{self.section} | "
             f"{self.subject.short_code or self.subject.name} ({t_label})"

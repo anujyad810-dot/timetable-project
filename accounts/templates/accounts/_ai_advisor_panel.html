@@ -1,0 +1,68 @@
+{% if ai_teacher_advice %}
+<div style="background:#fffbeb; color:#1e293b; border:1px solid #f59e0b; border-left:5px solid #d97706; border-radius:14px; padding:18px 20px; margin:16px 0 22px; box-shadow:0 6px 18px rgba(0,0,0,0.12);">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div>
+            <h3 style="margin:0 0 4px; color:#92400e; font-size:1.05rem;">
+                AI Teacher-Input Advisor &amp; Best-Fit Optimizer
+                {% if ai_teacher_advice.branch %}({{ ai_teacher_advice.branch }}{% if ai_teacher_advice.semester %} Sem {{ ai_teacher_advice.semester }}{% endif %}){% endif %}
+            </h3>
+            <p style="margin:0; font-size:0.88rem; color:#451a03; line-height:1.45;">{{ ai_teacher_advice.summary }}</p>
+        </div>
+        {% if ai_teacher_advice.can_fix %}
+        <span style="background:#dcfce7; color:#14532d; padding:4px 12px; border-radius:20px; font-size:0.78rem; font-weight:700;">
+            Zero-Clash Plan Found ({{ ai_teacher_advice.wall_time }}s)
+        </span>
+        {% endif %}
+    </div>
+
+    {% if ai_teacher_advice.root_causes %}
+    <ul style="margin:6px 0 12px 18px; font-size:0.83rem; color:#78350f; line-height:1.5;">
+        {% for rc in ai_teacher_advice.root_causes %}
+            <li>{{ rc }}</li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if ai_teacher_advice.suggestions %}
+    <div style="overflow-x:auto; border-radius:10px; border:1px solid #fde68a; background:#ffffff; margin-bottom:14px;">
+        <table style="width:100%; min-width:600px; border-collapse:collapse; font-size:0.82rem; color:#1e293b;">
+            <thead>
+                <tr style="background:#0f4c75; color:#ffffff; text-align:left;">
+                    <th style="padding:9px 10px;">Subject</th>
+                    <th style="padding:9px 10px;">Role</th>
+                    <th style="padding:9px 10px;">Current Teacher</th>
+                    <th style="padding:9px 10px;">AI Suggested Teacher</th>
+                    <th style="padding:9px 10px;">Burden &amp; Clash Benefit</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in ai_teacher_advice.suggestions %}
+                <tr style="border-bottom:1px solid #f1f5f9;">
+                    <td style="padding:8px 10px;"><strong>{{ s.subject_short }}</strong><br><small style="color:#64748b;">{{ s.subject_name }}</small></td>
+                    <td style="padding:8px 10px;">{{ s.role_label }}</td>
+                    <td style="padding:8px 10px;"><span style="color:#b91c1c; font-weight:600;">{{ s.current_teacher_name }}</span><br><small style="color:#64748b;">{{ s.current_load_hours }} hrs/wk</small></td>
+                    <td style="padding:8px 10px;"><span style="color:#15803d; font-weight:700;">{{ s.suggested_teacher_name }}</span><br><small style="color:#64748b;">{{ s.suggested_load_hours }}h &rarr; {{ s.suggested_load_hours|add:s.hours_shifted }}h/wk</small></td>
+                    <td style="padding:8px 10px;">{{ s.reason }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    {% if ai_teacher_advice.can_fix %}
+        {% if ai_teacher_advice.suggestions or ai_teacher_advice.requires_saturday %}
+        <form method="post" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; padding:0;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="apply_ai_suggestions">
+            <button type="submit" style="padding:10px 20px; border:none; border-radius:28px; background:#16a34a; color:#fff; font-weight:700; font-size:0.86rem; cursor:pointer;">
+                Apply AI Suggested Teachers{% if ai_teacher_advice.requires_saturday %} + Enable Saturday{% endif %} &amp; Generate Timetable
+            </button>
+            <span style="font-size:0.78rem; color:#78350f;">
+                Peak faculty load: {{ ai_teacher_advice.peak_before }}h &rarr; {{ ai_teacher_advice.peak_after }}h/wk &bull; Preserves 2-teacher labs &amp; all hard rules.
+            </span>
+        </form>
+        {% endif %}
+    {% endif %}
+</div>
+{% endif %}

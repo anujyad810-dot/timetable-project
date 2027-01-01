@@ -119,3 +119,14 @@ def validate_nec_config(
         else:
             used_days[day] = yr
     return errors
+
+
+def supports_second_lab_teacher(branch: Optional[str], semester: Optional[int]) -> bool:
+    """
+    Returns True for CSE Semester 3 and CSE even semesters (2, 4, 6),
+    where labs support an optional second teacher assigned to both Sec A and Sec B.
+    """
+    if not branch or semester is None:
+        return False
+    return str(branch).strip().upper() == "CSE" and int(semester) in (2, 3, 4, 6)
+
