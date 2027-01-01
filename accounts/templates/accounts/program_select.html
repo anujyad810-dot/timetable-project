@@ -112,6 +112,12 @@
         .history-btn:hover {
             background: #3282b8;
         }
+        @media (max-width: 600px) {
+            .content-area { margin: 18px auto; padding: 0 12px 30px; }
+            .form-heading { font-size: 1.3rem; }
+            .toolbar-btn { width: 100%; text-align: center; }
+            .history-grid form, .history-btn { width: 100%; }
+        }
     </style>
 </head>
 <body>
@@ -146,7 +152,7 @@
             <form method="post" id="timetableForm">
                 {% csrf_token %}
                 <h2 class="form-heading">Select Academic Details</h2>
-                <p class="session-sub">{{ schedule_settings.session_name }}</p>
+                <p class="session-sub">{{ schedule_settings.session_name }}{% if can_manage %} — Single Input Per Branch &amp; Semester (Auto-Synced to Section A &amp; B){% endif %}</p>
 
                 <div class="selection-container">
                     <div class="select-card">
@@ -180,6 +186,7 @@
                         </select>
                     </div>
 
+                    {% if not can_manage %}
                     <div class="select-card">
                         <label>Section</label>
                         <select name="section" required>
@@ -189,6 +196,7 @@
                             {% endfor %}
                         </select>
                     </div>
+                    {% endif %}
                 </div>
 
                 <div class="btn-container">

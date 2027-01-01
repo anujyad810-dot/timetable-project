@@ -1,56 +1,81 @@
 {% load static %}
+{% load custom_filters %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Subject Input | MITS Gwalior</title>
-<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600&display=swap" rel="stylesheet">
+<title>Teacher Input &amp; Excel Workflow | MITS Gwalior</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{% static 'accounts/teacher-style.css' %}">
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
-body { min-height: 100vh; background: linear-gradient(rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0.7)), url("{% static 'accounts/image.png' %}"); background-size: cover; background-position: center; background-attachment: fixed; color: white; }
+body { min-height: 100vh; background: linear-gradient(rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0.72)), url("{% static 'accounts/image.png' %}"); background-size: cover; background-position: center; background-attachment: fixed; color: white; }
 .logo-box { display: flex; align-items: center; justify-content: space-between; padding: 10px 5%; background: rgba(15, 76, 117, 0.95); box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
 .logo img { height: 60px; width: 60px; border-radius: 50%; }
 .name { text-align: right; }
 .name1 { font-size: 1.1rem; font-weight: 700; }
-.name2 { font-size: 0.8rem; opacity: 0.8; }
-.main-container { max-width: 1200px; margin: 30px auto; padding: 0 20px; animation: fadeIn 0.8s ease; }
-.context-header { text-align: center; color: #a1c9ed; background: rgba(255, 255, 255, 0.1); padding: 15px; border-radius: 10px; margin-bottom: 20px; border: 1px solid rgba(255,255,255,0.2); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
-.nav-pills { display: flex; gap: 10px; flex-wrap: wrap; }
-.nav-pill { padding: 8px 16px; border-radius: 25px; text-decoration: none; color: white; font-size: 0.85rem; font-weight: 600; background: #0f4c75; border: 1px solid #3282b8; }
+.name2 { font-size: 0.8rem; opacity: 0.85; }
+.main-container { max-width: 1320px; margin: 26px auto; padding: 0 20px 50px; animation: fadeIn 0.6s ease; }
+.context-header { color: #a1c9ed; background: rgba(255, 255, 255, 0.1); padding: 15px 18px; border-radius: 12px; margin-bottom: 20px; border: 1px solid rgba(255,255,255,0.2); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.nav-pills { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.nav-pill { padding: 8px 15px; border-radius: 25px; text-decoration: none; color: white; font-size: 0.84rem; font-weight: 600; background: #0f4c75; border: 1px solid #3282b8; transition: 0.2s; }
 .nav-pill:hover { background: #3282b8; }
 .nav-pill.green { background: #27ae60; border-color: #2ecc71; }
-.msg-box { padding: 12px 18px; border-radius: 10px; margin-bottom: 16px; font-size: 0.9rem; }
-.msg-box.error { background: rgba(231, 76, 60, 0.88); color: #fff; }
-.msg-box.success { background: rgba(39, 174, 96, 0.88); color: #fff; }
-.selection-container { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; width: 100%; }
-.select-card { background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); padding: 20px; border-radius: 15px; border: 1px solid rgba(255,255,255,0.1); transition: 0.3s; }
-.select-card:hover { transform: translateY(-5px); background: rgba(255,255,255,0.15); }
-.select-card h3 { font-size: 1rem; margin-bottom: 10px; color: #a1c9ed; text-transform: uppercase; }
-select, input { width: 100%; padding: 12px; border-radius: 8px; border: none; font-size: 15px; background: white; color: #333; }
-.button-group { display: flex; justify-content: center; flex-wrap: wrap; gap: 15px; margin-top: 30px; width: 100%; }
-.btn { padding: 12px 26px; border: none; border-radius: 50px; font-weight: 600; cursor: pointer; transition: 0.3s; min-width: 160px; color: white; }
+.nav-pill.amber { background: #d97706; border-color: #f59e0b; }
+.nav-pill.red { background: #c0392b; border-color: #e74c3c; }
+.msg-box { padding: 12px 18px; border-radius: 10px; margin-bottom: 16px; font-size: 0.9rem; white-space: pre-line; line-height: 1.5; }
+.msg-box.error { background: rgba(231, 76, 60, 0.92); color: #fff; }
+.msg-box.success { background: rgba(39, 174, 96, 0.92); color: #fff; }
+.workflow-card { background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); padding: 22px; border-radius: 16px; border: 1px solid rgba(255,255,255,0.18); margin-bottom: 24px; }
+.workflow-card h3 { color: #a1c9ed; font-size: 1.08rem; margin-bottom: 8px; }
+.workflow-sub { color: #e2e8f0; font-size: 0.86rem; margin-bottom: 16px; line-height: 1.5; }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+.tpl-btn { display: block; text-align: center; padding: 13px 16px; border-radius: 12px; background: rgba(15, 76, 117, 0.92); border: 1px solid #3282b8; color: #fff; text-decoration: none; font-weight: 600; font-size: 0.88rem; transition: 0.2s; }
+.tpl-btn:hover { background: #3282b8; transform: translateY(-2px); }
+.tpl-btn small { display: block; font-weight: 400; color: #dbeafe; font-size: 0.75rem; margin-top: 4px; }
+.selection-container { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; width: 100%; }
+.select-card { background: rgba(255, 255, 255, 0.09); padding: 16px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.15); }
+.select-card h4 { font-size: 0.92rem; margin-bottom: 8px; color: #a1c9ed; }
+.select-card small { display: block; color: #cbd5e1; font-size: 0.75rem; margin-top: 6px; }
+select, input[type="number"], input[type="file"] { width: 100%; padding: 10px 12px; border-radius: 8px; border: none; font-size: 14px; background: white; color: #333; }
+.button-group { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 22px; width: 100%; }
+.btn { padding: 12px 24px; border: none; border-radius: 50px; font-weight: 600; cursor: pointer; transition: 0.25s; color: white; font-size: 0.92rem; text-decoration: none; display: inline-block; text-align: center; }
 .add-btn { background: #2ecc71; }
 .generate-btn { background: #3498db; }
+.preview-btn { background: #d97706; }
 .global-btn { background: #0f4c75; border: 1px solid #3282b8; }
 .reset-btn { background: #e74c3c; }
-.btn:hover { transform: scale(1.03); filter: brightness(1.1); }
-.subject-list { margin-top: 40px; background: rgba(255, 255, 255, 0.05); padding: 20px; border-radius: 15px; }
-.subject-list h2 { margin-bottom: 20px; text-align: center; }
-.table-wrapper { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; background: white; color: #333; border-radius: 10px; overflow: hidden; }
-th, td { padding: 12px 14px; text-align: center; border-bottom: 1px solid #ddd; font-size: 0.9rem; }
-th { background: #0f4c75; color: white; font-weight: 600; }
-tr:last-child td { border-bottom: none; }
+.btn:hover { transform: scale(1.02); filter: brightness(1.08); }
+.err-list { background: rgba(185, 28, 28, 0.92); border: 1px solid #fecaca; border-radius: 12px; padding: 14px 18px; margin-bottom: 18px; }
+.err-list h4 { margin-bottom: 8px; font-size: 0.95rem; color: #fee2e2; }
+.err-list ul { padding-left: 20px; font-size: 0.85rem; line-height: 1.55; }
+.tt-section { margin-top: 26px; background: rgba(255, 255, 255, 0.96); color: #1e293b; border-radius: 16px; padding: 20px; box-shadow: 0 8px 25px rgba(0,0,0,0.25); }
+.tt-section h3 { color: #0f4c75; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+.sec-tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.sec-tab-btn { padding: 8px 18px; border-radius: 25px; border: 1px solid #0f4c75; background: #e6eff6; color: #0f4c75; font-weight: 600; cursor: pointer; }
+.sec-tab-btn.active { background: #0f4c75; color: #fff; }
+.table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 10px; }
+.tt-table { width: 100%; min-width: 720px; border-collapse: collapse; background: white; color: #1e293b; }
+.tt-table th, .tt-table td { padding: 9px 10px; text-align: center; border: 1px solid #e2e8f0; font-size: 0.8rem; vertical-align: middle; }
+.tt-table th { background: #0f4c75; color: white; font-weight: 600; }
+.cell-card { padding: 6px 8px; border-radius: 8px; font-size: 0.76rem; line-height: 1.35; }
+.cell-theory { background: #e0f2fe; border-left: 3px solid #0284c7; color: #0c4a6e; }
+.cell-lab { background: #dcfce7; border-left: 3px solid #16a34a; color: #14532d; }
+.cell-project { background: #f3e5f5; border-left: 3px solid #8e24aa; color: #4a148c; }
+.cell-nec { background: #fff8e1; border-left: 3px solid #f59e0b; color: #92400e; font-weight: 600; }
+.cell-lunch { background: #fef3c7; color: #92400e; font-weight: 700; }
+.cell-free { color: #94a3b8; font-style: italic; }
 .del-mini { background: #e74c3c; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; }
-@keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+details.manual-box summary { cursor: pointer; font-weight: 600; color: #a1c9ed; font-size: 1rem; padding: 4px 0; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 768px) {
     .logo-box { flex-direction: column; text-align: center; gap: 10px; }
     .name { text-align: center; }
-    .button-group { flex-direction: column; align-items: center; }
-    .btn { width: 100%; max-width: 300px; }
-    .selection-container { grid-template-columns: 1fr; }
+    .button-group { flex-direction: column; align-items: stretch; }
+    .btn { width: 100%; }
+    .selection-container, .tpl-grid { grid-template-columns: 1fr; }
+    .nav-pill { flex: 1 1 auto; text-align: center; }
 }
 </style>
 </head>
@@ -59,124 +84,456 @@ tr:last-child td { border-bottom: none; }
 <div class="container">
     <div class="logo-box">
         <div class="logo">
-            <img src="{% static 'accounts/mits.png' %}" alt="Logo">
+            <img src="{% static 'accounts/mits.png' %}" alt="MITS Logo">
         </div>
         <div class="name">
-            <h1 class="name1">MADHAV INSTITUTE OF TECHNOLOGY & SCIENCE</h1>
+            <h1 class="name1">MADHAV INSTITUTE OF TECHNOLOGY &amp; SCIENCE</h1>
             <h2 class="name2">GWALIOR (M.P.), INDIA</h2>
         </div>
     </div>
 
     <div class="main-container">
         <div class="context-header">
-            <h2>Current Target: {{ branch }} | Semester: {{ semester }} | Section: {{ section }}</h2>
+            <div>
+                <h2>{{ program }} | {{ branch }} | Semester {{ semester }}</h2>
+                <small style="color:#dbe9f4;">Sections A &amp; B &bull; Policy: {{ schedule_settings.active_policy_version }} &bull; Theory Size: {{ schedule_settings.section_size }} / Lab Batch: {{ schedule_settings.lab_batch_size }}</small>
+            </div>
             <div class="nav-pills">
-                <a href="{% url 'program_select' %}" class="nav-pill">Switch Batch</a>
-                <a href="{% url 'timetable_view' %}" class="nav-pill">View Schedule</a>
+                <a href="{% url 'program_select' %}" class="nav-pill">Program / Branch / Sem</a>
+                <a href="{% url 'teacher_preview' %}" class="nav-pill amber">Preview &amp; Edit Inline</a>
+                <a href="{% url 'timetable_view' %}?branch={{ branch }}&semester={{ semester }}&section=A" class="nav-pill">View Sec A</a>
+                <a href="{% url 'timetable_view' %}?branch={{ branch }}&semester={{ semester }}&section=B" class="nav-pill">View Sec B</a>
                 <a href="{% url 'admin_panel' %}" class="nav-pill green">Admin Panel</a>
+                <a href="{% url 'teacher_logout' %}" class="nav-pill red">Logout ({{ request.user.username }})</a>
             </div>
         </div>
 
         {% if messages %}
             {% for message in messages %}
-                <div class="msg-box {% if message.tags == 'error' %}error{% else %}success{% endif %}">
-                    {{ message }}
-                </div>
+                <div class="msg-box {% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</div>
             {% endfor %}
         {% endif %}
 
-        <form method="post">
-            {% csrf_token %}
-            <div class="selection-container">
-                <div class="select-card">
-                    <h3>Subject</h3>
-                    <select name="subject" required>
-                        <option value="">Select Subject</option>
-                        {% for sub in subjects %}
-                        <option value="{{ sub.id }}">{{ sub.code }} — {{ sub.name }} ({{ sub.type }}, {{ sub.weekly_lectures }}h)</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <div class="select-card">
-                    <h3>Teacher</h3>
-                    <select name="teacher_id" required>
-                        <option value="">Select Teacher</option>
-                        {% for t in teachers %}
-                        <option value="{{ t.id }}">{{ t.name }} ({{ t.department|default:"MITS" }})</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <div class="select-card">
-                    <h3>Room (Optional)</h3>
-                    <select name="room_id">
-                        <option value="">Auto-Assign Optimal Room (OR-Tools)</option>
-                        {% for r in rooms %}
-                        <option value="{{ r.id }}">{{ r.room_name }} ({{ r.room_type }})</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <div class="select-card">
-                    <h3>Hours (per week)</h3>
-                    <input type="number" name="duration" min="1" max="6" value="3" required>
-                </div>
-                <div class="select-card">
-                    <h3>Batch</h3>
-                    <select name="batch">
-                        <option value="ALL">All (Full Section)</option>
-                        <option value="A">Batch A</option>
-                        <option value="B">Batch B</option>
-                    </select>
-                </div>
-            </div>
+        {% include 'accounts/_ai_advisor_panel.html' %}
 
-            <div class="button-group">
-                <button type="submit" name="action" value="add" class="btn add-btn">Save / Add Mapping</button>
-                <button type="submit" name="action" value="generate" class="btn generate-btn" formnovalidate>Generate Section Timetable</button>
-                <button type="submit" name="action" value="generate_global" class="btn global-btn" formnovalidate>Generate All 16 Batches (OR-Tools)</button>
-                <button type="submit" name="action" value="reset" class="btn reset-btn" formnovalidate>Reset Section</button>
-            </div>
-        </form>
+        {% if upload_errors %}
+        <div class="err-list">
+            <h4>Upload Validation Errors (No Partial Data Saved)</h4>
+            <ul>
+                {% for err in upload_errors %}
+                    <li>{{ err }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
 
-        <div class="subject-list">
-            <h2>Assigned Subjects ({{ entries|length }})</h2>
-            <div class="table-wrapper">
-                <table>
-                    <tr>
-                        <th>Code</th>
-                        <th>Subject</th>
-                        <th>Type</th>
-                        <th>Teacher</th>
-                        <th>Room</th>
-                        <th>Hrs/Wk</th>
-                        <th>Batch</th>
-                        <th>Action</th>
-                    </tr>
-                    {% for entry in entries %}
-                    <tr>
-                        <td>{{ entry.subject.code }}</td>
-                        <td>{{ entry.subject.name }}</td>
-                        <td>{{ entry.subject.type }}</td>
-                        <td>{{ entry.teacher.name }}</td>
-                        <td>{{ entry.room.room_name|default:"Auto (OR-Tools)" }}</td>
-                        <td>{{ entry.effective_hours }}</td>
-                        <td>{{ entry.batch }}</td>
-                        <td>
-                            <form method="post" style="display:inline; padding:0;">
-                                {% csrf_token %}
-                                <input type="hidden" name="entry_id" value="{{ entry.id }}">
-                                <button type="submit" name="action" value="delete_entry" class="del-mini" formnovalidate>Remove</button>
-                            </form>
-                        </td>
-                    </tr>
-                    {% empty %}
-                    <tr>
-                        <td colspan="8">No subjects assigned yet for {{ branch }}-{{ semester }}{{ section }}</td>
-                    </tr>
-                    {% endfor %}
-                </table>
+        <!-- Step 1: 4 Pre-filled Excel Template Downloads -->
+        <div class="workflow-card">
+            <h3>Step 1: Download Pre-Filled Excel Templates ({{ branch }} Sem {{ semester }})</h3>
+            <p class="workflow-sub">
+                Each template is pre-filled from the database for <strong>{{ program }} &bull; {{ branch }} &bull; Semester {{ semester }}</strong> and includes Excel dropdown validations (<code>section</code>, <code>rule_type</code>, <code>strength</code>, room flags). Faculty matching strictly uses <code>teacher_id</code>.
+            </p>
+            <div class="tpl-grid">
+                <a href="{% url 'download_teacher_template' '01_allocations' %}" class="tpl-btn">
+                    01_allocations.xlsx
+                    <small>Section, Subject, Teacher ID, Slots, Lab &amp; Sync</small>
+                </a>
+                <a href="{% url 'download_teacher_template' '02_constraints' %}" class="tpl-btn">
+                    02_constraints.xlsx
+                    <small>AUTO, PIN_DAYS, PIN_TIME, PIN_DAY_AND_TIME, BLOCK_SLOTS</small>
+                </a>
+                <a href="{% url 'download_teacher_template' '03_teachers_availability' %}" class="tpl-btn">
+                    03_teachers_availability.xlsx
+                    <small>Teacher Unavailability (HARD / SOFT) by teacher_id</small>
+                </a>
+                <a href="{% url 'download_teacher_template' '04_rooms' %}" class="tpl-btn">
+                    04_rooms.xlsx
+                    <small>Rooms, Theory/Lab Flags, Capacity &amp; Active Status</small>
+                </a>
             </div>
+        </div>
+
+        <!-- Step 2: Upload 4 Sheets -> Preview / Submit -->
+        <div class="workflow-card">
+            <h3>Step 2: Upload Filled Excel Sheets &amp; Preview or Submit</h3>
+            <p class="workflow-sub">
+                Upload your 4 filled sheets below. Click <strong>Preview &amp; Edit</strong> to inspect and edit every allocation, rule, teacher availability, and room inline before generating, or click <strong>Submit All 4 Sheets &amp; Generate</strong> to validate, save, and build a verified clash-free timetable in one step.
+            </p>
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                <div class="selection-container">
+                    <div class="select-card">
+                        <h4>1. 01_allocations.xlsx</h4>
+                        <input type="file" name="allocations_file" accept=".xlsx,.xls,.csv">
+                        <small>section, subject_code, teacher_id, weekly_slots, is_lab, duration_slots...</small>
+                    </div>
+                    <div class="select-card">
+                        <h4>2. 02_constraints.xlsx</h4>
+                        <input type="file" name="constraints_file" accept=".xlsx,.xls,.csv">
+                        <small>rule_id, section, subject_code, rule_type, allowed_days, time_range, strength</small>
+                    </div>
+                    <div class="select-card">
+                        <h4>3. 03_teachers_availability.xlsx</h4>
+                        <input type="file" name="teachers_file" accept=".xlsx,.xls,.csv">
+                        <small>teacher_id, teacher_name, day, blocked_time_range, strength, reason</small>
+                    </div>
+                    <div class="select-card">
+                        <h4>4. 04_rooms.xlsx</h4>
+                        <input type="file" name="rooms_file" accept=".xlsx,.xls,.csv">
+                        <small>room_code, room_type, can_host_theory, can_host_lab, capacity, active</small>
+                    </div>
+                </div>
+                <div class="button-group">
+                    <button type="submit" name="action" value="preview_upload" class="btn preview-btn" formnovalidate>
+                        Preview &amp; Edit Data
+                    </button>
+                    <button type="submit" name="action" value="submit_four_sheets" class="btn add-btn" formnovalidate>
+                        Submit All 4 Sheets &amp; Generate Timetable
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Step 2b: 8-Batch Alternating Lab Rotation -->
+        <div class="workflow-card">
+            <h3>8-Batch Alternating Lab Rotation (B1–B4 Sec A, B5–B8 Sec B)</h3>
+            <p class="workflow-sub">
+                Splits Section A (40 students) and Section B (40 students) into sub-batches (default 4 per section = <strong>8 batches total</strong>) so each batch rotates through all lab rooms alternately in turn with 0 room/faculty/batch clashes. Uneven lab counts place leftover batches explicitly in spare rooms.
+            </p>
+            <form method="post" style="display:flex; flex-wrap:wrap; gap:12px; align-items:end;">
+                {% csrf_token %}
+                <div style="min-width:200px;">
+                    <label style="display:block; font-size:0.8rem; color:#dbeafe; margin-bottom:5px;">Batches Per Section (Total = 2 &times; N)</label>
+                    <select name="batches_per_section">
+                        <option value="4" {% if schedule_settings.batches_per_section == 4 %}selected{% endif %}>4 per section (8 Batches: B1–B4 &amp; B5–B8)</option>
+                        <option value="3" {% if schedule_settings.batches_per_section == 3 %}selected{% endif %}>3 per section (6 Batches: B1–B3 &amp; B4–B6)</option>
+                        <option value="2" {% if schedule_settings.batches_per_section == 2 %}selected{% endif %}>2 per section (4 Batches: B1–B2 &amp; B3–B4)</option>
+                    </select>
+                </div>
+                <button type="submit" name="action" value="generate_batch_rotation" class="btn generate-btn" formnovalidate>
+                    Generate 8-Batch Alternating Lab Rotation
+                </button>
+            </form>
+
+            {% if batch_rotation_report %}
+            <div style="margin-top:16px; background:rgba(15, 76, 117, 0.55); border:1px solid rgba(255,255,255,0.22); border-radius:12px; padding:14px;">
+                <h4 style="color:#a1c9ed; margin-bottom:8px;">Active Rotation Schedule ({{ batch_rotation_report.branch }} Sem {{ batch_rotation_report.semester }})</h4>
+                {% if batch_rotation_report.leftover_notes %}
+                <div style="background:rgba(217, 119, 6, 0.35); border-left:4px solid #f59e0b; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:0.82rem;">
+                    <strong>Explicit Leftover Assignments:</strong>
+                    {% for note in batch_rotation_report.leftover_notes %}<div>&bull; {{ note }}</div>{% endfor %}
+                </div>
+                {% endif %}
+                <div class="table-wrapper">
+                    <table class="tt-table">
+                        <thead><tr><th>Section</th><th>Round</th><th>Day &amp; Slot</th><th>Batch-to-Lab Assignments</th></tr></thead>
+                        <tbody>
+                            {% for r in batch_rotation_report.rounds %}
+                            <tr>
+                                <td><strong>Sec {{ r.section }}</strong></td>
+                                <td>Round {{ r.round_num }}</td>
+                                <td>{{ r.day }}<br><small>{{ r.time_slot }}</small></td>
+                                <td style="text-align:left;">{% for item in r.assignments %}<div>{{ item }}</div>{% endfor %}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- Visible Generated Timetable right on Input Page -->
+        <div class="tt-section">
+            <h3>
+                <span>Generated Timetable — {{ branch }} Sem {{ semester }}</span>
+                <span>
+                    {% if has_any_timetable %}
+                        <a href="{% url 'download_pdf' %}" class="nav-pill green" style="font-size:0.8rem;">Download PDF</a>
+                    {% endif %}
+                </span>
+            </h3>
+            {% if not has_any_timetable %}
+                <p style="color:#64748b; font-size:0.9rem;">No timetable has been generated for {{ branch }} Semester {{ semester }} yet. Upload sheets or add assignments and generate to view Sections A &amp; B here.</p>
+            {% else %}
+                <div class="sec-tabs">
+                    <button type="button" class="sec-tab-btn active" onclick="showSecGrid('A', this)">Section A</button>
+                    <button type="button" class="sec-tab-btn" onclick="showSecGrid('B', this)">Section B</button>
+                </div>
+                <div id="grid-sec-A" class="table-wrapper">
+                    <table class="tt-table">
+                        <thead>
+                            <tr>
+                                <th>Day / Time</th>
+                                {% for slot in time_slots %}<th>{{ slot }}</th>{% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for day in days %}
+                            <tr>
+                                <th>{{ day }}</th>
+                                {% for slot in time_slots %}
+                                    {% with cell=tt_a.timetable|get_item:day|get_item:slot %}
+                                    <td>
+                                        {% if cell and cell.type == "LUNCH" %}
+                                            <div class="cell-card cell-lunch">LUNCH</div>
+                                        {% elif not cell %}
+                                            <span class="cell-free">Free</span>
+                                        {% else %}
+                                            <div class="cell-card {% if cell.type == 'NEC' %}cell-nec{% elif cell.type == 'LAB' %}cell-lab{% elif cell.type == 'PROJECT' %}cell-project{% else %}cell-theory{% endif %}">
+                                                {{ cell.text|linebreaksbr }}
+                                            </div>
+                                        {% endif %}
+                                    </td>
+                                    {% endwith %}
+                                {% endfor %}
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <div id="grid-sec-B" class="table-wrapper" style="display:none;">
+                    <table class="tt-table">
+                        <thead>
+                            <tr>
+                                <th>Day / Time</th>
+                                {% for slot in time_slots %}<th>{{ slot }}</th>{% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for day in days %}
+                            <tr>
+                                <th>{{ day }}</th>
+                                {% for slot in time_slots %}
+                                    {% with cell=tt_b.timetable|get_item:day|get_item:slot %}
+                                    <td>
+                                        {% if cell and cell.type == "LUNCH" %}
+                                            <div class="cell-card cell-lunch">LUNCH</div>
+                                        {% elif not cell %}
+                                            <span class="cell-free">Free</span>
+                                        {% else %}
+                                            <div class="cell-card {% if cell.type == 'NEC' %}cell-nec{% elif cell.type == 'LAB' %}cell-lab{% elif cell.type == 'PROJECT' %}cell-project{% else %}cell-theory{% endif %}">
+                                                {{ cell.text|linebreaksbr }}
+                                            </div>
+                                        {% endif %}
+                                    </td>
+                                    {% endwith %}
+                                {% endfor %}
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </div>
+
+        <!-- Existing Single-Input Manual Editor (Preserved) -->
+        <div class="workflow-card" style="margin-top:24px;">
+            <details class="manual-box" {% if allow_second_lab_teacher %}open{% endif %}>
+                <summary>Manual Single-Input Assignment &amp; Saved Mappings ({{ entries|length }} entries)</summary>
+                <form method="post" style="margin-top:16px;">
+                    {% csrf_token %}
+                    <div class="selection-container">
+                        <div class="select-card">
+                            <h4>Subject</h4>
+                            <select name="subject" id="ti_subject" onchange="updateTeacherInputFields()" required>
+                                <option value="">Select Subject</option>
+                                {% for sub in subjects %}
+                                <option value="{{ sub.id }}"
+                                    data-type="{{ sub.type }}"
+                                    data-hours="{{ sub.weekly_lectures }}"
+                                    data-is-nec="{{ sub.is_nec|yesno:'true,false' }}"
+                                    data-is-semprof="{% if 'SEMPROF' in sub.short_code|upper|cut:' ' or 'SEMESTER PROFICIENCY' in sub.name|upper %}true{% else %}false{% endif %}">
+                                    {{ sub.code }} — {{ sub.name }} ({{ sub.type }}, {{ sub.weekly_lectures }}h){% if sub.is_nec %} [NEC]{% endif %}
+                                </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="select-card">
+                            <h4 id="ti_teacher_label">Primary Teacher (Sec A &amp; B)</h4>
+                            <select name="teacher_id" id="ti_teacher" required>
+                                <option value="" id="ti_teacher_blank">Select Teacher</option>
+                                {% for t in teachers %}
+                                <option value="{{ t.id }}">[{{ t.teacher_code }}] {{ t.name }} ({{ t.department|default:"MITS" }})</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="select-card">
+                            <h4>Sec B Lab Co-Instructor (Optional)</h4>
+                            <select name="lab_instructor_id" id="ti_lab_inst">
+                                <option value="">Same as Primary Teacher</option>
+                                {% for t in teachers %}
+                                <option value="{{ t.id }}">[{{ t.teacher_code }}] {{ t.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% if allow_second_lab_teacher %}
+                        <div class="select-card" id="ti_second_teacher_card" style="display:none; border:1px solid #38bdf8;">
+                            <h4>Second Lab Teacher (Optional &mdash; Both Sec A &amp; B)</h4>
+                            <select name="second_teacher_id" id="ti_second_teacher">
+                                <option value="">None &mdash; Single Teacher (Default)</option>
+                                {% for t in teachers %}
+                                <option value="{{ t.id }}">[{{ t.teacher_code }}] {{ t.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <small>Optional co-teacher for LAB sessions; applies alongside Primary Teacher to both Section A &amp; Section B.</small>
+                        </div>
+                        {% endif %}
+                        {% if is_third_year %}
+                        <div class="select-card">
+                            <h4>Room Allocation (3rd Year Automatic)</h4>
+                            <div style="background:rgba(39,174,96,0.22); border:1px solid #2ecc71; border-radius:8px; padding:10px; font-size:0.82rem; line-height:1.45;">
+                                <strong>Auto-Assigned (No Room Input Needed):</strong><br>
+                                3rd-year classes are automatically allocated from free <strong>{{ branch }}</strong> classrooms—including rooms freed whenever 1st or 2nd year sections are in labs.
+                            </div>
+                        </div>
+                        {% else %}
+                        <div class="select-card">
+                            <h4 id="ti_room_a_label">Room — Section A ({{ branch }} Only)</h4>
+                            <select name="room_id" id="ti_room_a">
+                                <option value="">Auto-Assign Optimal {{ branch }} Room</option>
+                                {% for r in rooms %}
+                                <option value="{{ r.id }}">{{ r.display_label }} ({{ r.room_type }}, Cap {{ r.capacity }})</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="select-card">
+                            <h4>Room — Section B ({{ branch }} Classroom)</h4>
+                            <select name="room_sec_b_id" id="ti_room_b">
+                                <option value="" id="ti_room_b_blank">Auto-Assign Optimal {{ branch }} Room</option>
+                                {% for r in rooms %}
+                                <option value="{{ r.id }}">{{ r.display_label }} ({{ r.room_type }}, Cap {{ r.capacity }})</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endif %}
+                        <div class="select-card">
+                            <h4>Hours (per week)</h4>
+                            <input type="number" name="duration" id="ti_duration" min="1" max="6" value="3" required>
+                        </div>
+                    </div>
+                    <div class="button-group">
+                        <button type="submit" name="action" value="add" class="btn add-btn">Save &amp; Sync to Sec A &amp; B</button>
+                        <button type="submit" name="action" value="generate" class="btn generate-btn" formnovalidate>Generate Sec A &amp; B Timetables</button>
+                        <button type="submit" name="action" value="generate_global" class="btn global-btn" formnovalidate>Generate All Batches (OR-Tools)</button>
+                        <button type="submit" name="action" value="reset" class="btn reset-btn" formnovalidate>Reset Branch-Sem</button>
+                    </div>
+                </form>
+
+                <div class="table-wrapper" style="margin-top:20px;">
+                    <table class="tt-table">
+                        <thead>
+                            <tr>
+                                <th>Code</th><th>Subject</th><th>Type</th><th>Block</th><th>Primary Teacher</th>
+                                <th>{% if allow_second_lab_teacher %}Lab Teachers / Mode{% else %}Sec B Teacher / Co-Inst{% endif %}</th><th>Room (Sec A)</th><th>Room (Sec B)</th><th>Hrs/Wk</th><th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for entry in entries %}
+                            <tr>
+                                <td>{{ entry.subject.code }}</td>
+                                <td>{{ entry.subject.name }}</td>
+                                <td>{{ entry.subject.type }}</td>
+                                <td>{{ entry.subject.session_duration }} hr</td>
+                                <td>{% if entry.teacher %}[{{ entry.teacher.teacher_code }}] {{ entry.teacher.name }}{% else %}Activity Based{% endif %}</td>
+                                <td>
+                                    {% if entry.has_two_lab_teachers %}
+                                        <span style="display:inline-block; background:#dcfce7; color:#166534; border:1px solid #86efac; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700; margin-bottom:3px;">2 Teachers (Both Sec A &amp; B)</span><br>
+                                        + [{{ entry.second_teacher.teacher_code }}] {{ entry.second_teacher.name }}
+                                    {% elif entry.subject.type == "LAB" %}
+                                        <span style="display:inline-block; background:#e0f2fe; color:#075985; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700;">1 Teacher (Default)</span>
+                                        {% if entry.lab_instructor %}<br>Sec B: [{{ entry.lab_instructor.teacher_code }}] {{ entry.lab_instructor.name }}{% endif %}
+                                    {% elif entry.teacher_sec_b %}
+                                        [{{ entry.teacher_sec_b.teacher_code }}] {{ entry.teacher_sec_b.name }}
+                                    {% elif entry.lab_instructor %}
+                                        [{{ entry.lab_instructor.teacher_code }}] {{ entry.lab_instructor.name }}
+                                    {% else %}
+                                        Shared
+                                    {% endif %}
+                                </td>
+                                <td>{{ entry.room.room_name|default:"Auto (OR-Tools)" }}</td>
+                                <td>{{ entry.room_sec_b.room_name|default:"Auto (OR-Tools)" }}</td>
+                                <td>{{ entry.effective_hours }}</td>
+                                <td>
+                                    <form method="post" style="display:inline; padding:0;">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="entry_id" value="{{ entry.id }}">
+                                        <button type="submit" name="action" value="delete_entry" class="del-mini" formnovalidate>Remove</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="10">No subjects assigned yet for {{ branch }} Semester {{ semester }}.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </details>
         </div>
     </div>
 </div>
+<script>
+function showSecGrid(sec, btn) {
+    document.getElementById('grid-sec-A').style.display = (sec === 'A') ? 'block' : 'none';
+    document.getElementById('grid-sec-B').style.display = (sec === 'B') ? 'block' : 'none';
+    var btns = document.querySelectorAll('.sec-tab-btn');
+    btns.forEach(function(b) { b.classList.remove('active'); });
+    btn.classList.add('active');
+}
+
+function updateTeacherInputFields() {
+    var sel = document.getElementById('ti_subject');
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.value) return;
+    var isNec = opt.getAttribute('data-is-nec') === 'true';
+    var isSemprof = opt.getAttribute('data-is-semprof') === 'true';
+    var stype = opt.getAttribute('data-type');
+    var hrs = opt.getAttribute('data-hours');
+
+    var teacherSel = document.getElementById('ti_teacher');
+    var teacherBlank = document.getElementById('ti_teacher_blank');
+    var teacherLbl = document.getElementById('ti_teacher_label');
+    if (isNec) {
+        teacherSel.required = false;
+        teacherBlank.textContent = 'No Fixed Teacher (Activity-Based NEC)';
+        teacherLbl.textContent = 'Teacher (Optional for NEC)';
+    } else {
+        teacherSel.required = true;
+        teacherBlank.textContent = 'Select Teacher';
+        teacherLbl.textContent = 'Primary Teacher (Sec A & B)';
+    }
+
+    var roomALbl = document.getElementById('ti_room_a_label');
+    var roomBSel = document.getElementById('ti_room_b');
+    var roomBBlank = document.getElementById('ti_room_b_blank');
+    if (roomALbl && roomBSel && roomBBlank) {
+        if (stype === 'LAB' && !isSemprof) {
+            roomALbl.textContent = 'Shared Lab Room (Sec A & B)';
+            roomBSel.value = '';
+            roomBSel.disabled = true;
+            roomBBlank.textContent = 'Shared Lab Pool (Auto-Assigned)';
+        } else {
+            roomALbl.textContent = isSemprof ? 'Room — Section A (Theory Classroom)' : 'Room — Section A (Classroom)';
+            roomBSel.disabled = false;
+            roomBBlank.textContent = 'Auto-Assign Optimal Room (OR-Tools)';
+        }
+    }
+    var secondCard = document.getElementById('ti_second_teacher_card');
+    var secondSel = document.getElementById('ti_second_teacher');
+    if (secondCard && secondSel) {
+        if (stype === 'LAB') {
+            secondCard.style.display = 'block';
+            secondSel.disabled = false;
+        } else {
+            secondCard.style.display = 'none';
+            secondSel.value = '';
+            secondSel.disabled = true;
+        }
+    }
+    if (hrs) {
+        document.getElementById('ti_duration').value = hrs;
+    }
+}
+</script>
 </body>
 </html>

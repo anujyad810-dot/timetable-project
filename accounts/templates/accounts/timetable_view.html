@@ -14,6 +14,12 @@
             border-left: 4px solid #8e24aa;
             color: #4a148c;
         }
+        .nec-card {
+            background-color: #fff8e1;
+            border-left: 4px solid #f59e0b;
+            color: #92400e;
+            font-weight: 600;
+        }
         .alert-banner {
             max-width: 900px;
             margin: 0 auto 20px;
@@ -47,6 +53,10 @@
         @media print {
             .action-footer, .nav-actions { display: none; }
         }
+        @media (max-width: 600px) {
+            .timetable-title { font-size: 1.15rem; line-height: 1.6; }
+            .download-btn, .secondary-btn { width: 100%; text-align: center; }
+        }
     </style>
 </head>
 <body>
@@ -74,6 +84,14 @@
                 <span class="badge">Semester {{ semester }}</span>
                 <span class="badge">Section {{ section }}</span>
             </h2>
+            <div style="margin-top:12px; display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+                <a href="?branch={{ branch }}&semester={{ semester }}&section=A"
+                   class="secondary-btn"
+                   style="padding:7px 18px; font-size:0.85rem; {% if section == 'A' %}background:#27ae60;{% endif %}">Section A</a>
+                <a href="?branch={{ branch }}&semester={{ semester }}&section=B"
+                   class="secondary-btn"
+                   style="padding:7px 18px; font-size:0.85rem; {% if section == 'B' %}background:#27ae60;{% endif %}">Section B</a>
+            </div>
         </div>
 
         {% if not has_slots %}
@@ -106,7 +124,7 @@
                                     {% elif not cell %}
                                         <div class="free-box">Free</div>
                                     {% else %}
-                                        <div class="subject-box {% if cell.type == 'LAB' %}lab-card{% elif cell.type == 'PROJECT' %}project-card{% else %}theory-card{% endif %}">
+                                        <div class="subject-box {% if cell.type == 'NEC' %}nec-card{% elif cell.type == 'LAB' %}lab-card{% elif cell.type == 'PROJECT' %}project-card{% else %}theory-card{% endif %}">
                                             {{ cell.text|linebreaksbr }}
                                         </div>
                                     {% endif %}
@@ -134,8 +152,10 @@
             {% endif %}
             <a href="{% url 'program_select' %}" class="secondary-btn">Change Department / Semester</a>
             {% if can_manage %}
-                <a href="{% url 'teacher_input' %}" class="secondary-btn">Edit Section Mappings</a>
+                <a href="{% url 'teacher_input' %}" class="secondary-btn">Teacher Input (Excel &amp; Edit)</a>
+                <a href="{% url 'teacher_preview' %}" class="secondary-btn">Preview &amp; Edit Inline</a>
                 <a href="{% url 'admin_panel' %}" class="secondary-btn">Admin Panel</a>
+                <a href="{% url 'teacher_logout' %}" class="secondary-btn" style="background:#c0392b;">Logout ({{ request.user.username }})</a>
             {% endif %}
         </div>
     </div>
